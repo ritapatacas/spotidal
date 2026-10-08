@@ -17,6 +17,7 @@ from queue import Empty, Queue
 from tqdm import tqdm
 from ..helpers.type.file import Files
 from ..library import MusicLibrary
+from . import preview_guard
 from ..normalize_audio import (
     BACKUP_DIR_NAME,
     CONVERTIBLE_EXTENSIONS,
@@ -108,6 +109,24 @@ def _request_counts():
 _TIDEKEEPER_VERIFIED = False
 _TIDEKEEPER_PROGRESS_CONFIGURED = False
 _TIDEKEEPER_CONFIGURED_SETTINGS = None
+
+
+# Set by unattended runs (`spotidal nightly`): a login that needs a person at
+# the browser must fail at once instead of waiting for hours.
+NONINTERACTIVE = False
+
+
+class InteractiveLoginRequired(RuntimeError):
+    """A TIDAL login needing a person was requested during an unattended run."""
+
+
+# Set as soon as a download turns out to be a ~30 s preview: the account in use
+# has no working subscription, so every following download would be one too.
+PREVIEWS_DETECTED = threading.Event()
+
+
+class PreviewDownloadError(RuntimeError):
+    """TIDAL served a preview instead of the track (account without subscription)."""
 
 
 class TidalSessionStaleError(RuntimeError):
@@ -614,6 +633,7 @@ def refresh_tidekeeper_token():
         return {
             "access_token": TOKEN.accessToken,
             "refresh_token": TOKEN.refreshToken,
+            "user_id": TOKEN.userid,
         }
     except Exception as error:
         print(t.error(
@@ -622,8 +642,35 @@ def refresh_tidekeeper_token():
         return None
 
 
+def tidekeeper_user_id():
+    """The TIDAL user id tidekeeper is logged in as (None if unknown). Reads
+    its token file; no network, and the tokens themselves are never returned."""
+    try:
+        from tidal_dl.paths import PATHS
+        from tidal_dl.settings import TOKEN
+
+        TOKEN.read(PATHS.getTokenPath())
+        return str(TOKEN.userid) if TOKEN.userid else None
+    except Exception:
+        return None
+
+
+def credentials_match_session(credentials, session):
+    """May tidekeeper's credentials replace this session's tokens? Not when
+    tidekeeper is logged into a different TIDAL account than the app: copying
+    them would silently move every playlist write to the other account.
+    Unknown ids count as a match."""
+    theirs = (credentials or {}).get("user_id")
+    ours = getattr(getattr(session, "user", None), "id", None)
+    if not theirs or not ours:
+        return True
+    return str(theirs) == str(ours)
+
+
 def login_tidekeeper():
     """Authenticate using tidekeeper's configured OAuth client."""
+    if NONINTERACTIVE:
+        raise InteractiveLoginRequired("TIDAL login needed; run spotidal interactively")
     from tidal_dl import apiKey
     from tidal_dl.paths import PATHS
     from tidal_dl.settings import SETTINGS, TOKEN
@@ -655,6 +702,7 @@ def login_tidekeeper():
             return {
                 "access_token": TOKEN.accessToken,
                 "refresh_token": TOKEN.refreshToken,
+                "user_id": TOKEN.userid,
             }
         time.sleep(TIDAL_API.key.authCheckInterval + 1)
     raise TimeoutError("tidekeeper OAuth login timed out")
@@ -747,6 +795,22 @@ def download_url(
                 "database metadata was not updated for: "
                 + ", ".join(reported_titles + skipped_titles)
             ))
+        # Before anything is imported or converted: a preview must not become a
+        # library file (its header still claims the full length).
+        previews = [
+            f for f in completed_files
+            if f not in skipped_files and preview_guard.is_truncated(f)
+        ]
+        if previews:
+            PREVIEWS_DETECTED.set()
+            for preview in previews:
+                moved = preview_guard.quarantine(preview)
+                tqdm.write(t.error(f"preview, not the full track; moved to {moved}"))
+            completed_files = [f for f in completed_files if f not in previews]
+            raise PreviewDownloadError(
+                "TIDAL served a 30 s preview instead of the track: this account has no "
+                "working subscription for downloads"
+            )
         linked_existing = False
         try:
             tidal_track_id = _tidal_track_id(url)

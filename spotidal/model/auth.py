@@ -14,7 +14,7 @@ SPOTIFY_SCOPES = "playlist-read-private, user-library-read"
 SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8888/callback"
 
 
-def open_sp_session() -> sp_api.Spotify:
+def open_sp_session(scope=SPOTIFY_SCOPES) -> sp_api.Spotify:
     try:
         credentials = (Files.CREDENTIALS.load() or {}).get("spotify")
         if not credentials:
@@ -27,7 +27,7 @@ def open_sp_session() -> sp_api.Spotify:
     auth = sp_api.SpotifyOAuth(
         client_id=credentials["client_id"],
         client_secret=credentials["client_secret"],
-        scope=SPOTIFY_SCOPES,
+        scope=scope,
         redirect_uri=credentials.get("redirect_uri", SPOTIFY_REDIRECT_URI),
         requests_timeout=2,
         cache_handler=cache_handler,
@@ -43,6 +43,11 @@ def open_sp_session() -> sp_api.Spotify:
 
 
 def open_td_session() -> td_api.Session:
+    from .helpers import td_downloader
+    if td_downloader.NONINTERACTIVE:
+        raise td_downloader.InteractiveLoginRequired(
+            "TIDAL login needed; run spotidal interactively"
+        )
     session = td_api.Session()
     login, future = session.login_oauth()
     print(t.log(f"login with the webbrowser '{login.verification_uri_complete}'"))

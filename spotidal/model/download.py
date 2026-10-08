@@ -60,6 +60,12 @@ class Download:
 
     def _refresh_td_token(self):
         credentials = refresh_tidekeeper_token()
+        if credentials and not credentials_match_session(credentials, self.td_session):
+            print(t.warning(
+                f"tidekeeper is logged into TIDAL user {credentials.get('user_id')}, "
+                f"this app into {self.td_session.user.id}; not copying its tokens"
+            ))
+            credentials = None
         if credentials:
             self.td_session.access_token = credentials["access_token"]
             self.td_session.refresh_token = credentials["refresh_token"]
@@ -78,6 +84,14 @@ class Download:
         except Exception as error:
             print(t.error(f"TIDAL login failed: {error}"))
             return False
+        if not credentials_match_session(credentials, self.td_session):
+            # the downloader may be logged into another account than the app on
+            # purpose (e.g. the one with the subscription); keep the app's own
+            print(t.warning(
+                f"tidekeeper is now logged into TIDAL user {credentials.get('user_id')}; "
+                f"the app stays on {self.td_session.user.id}"
+            ))
+            return True
         self.td_session.access_token = credentials["access_token"]
         self.td_session.refresh_token = credentials["refresh_token"]
         save_td_session(self.td_session)

@@ -3,7 +3,11 @@ from ..model.helpers.sync.playlists_handler import get_td_playlists
 from ..model.helpers.utils import fetch_parsed_playlists
 from ..model.helpers.type.file import Files
 from ..view.text import Text as t
-from .helpers.td_downloader import login_tidekeeper, refresh_tidekeeper_token
+from .helpers.td_downloader import (
+    credentials_match_session,
+    login_tidekeeper,
+    refresh_tidekeeper_token,
+)
 
 
 class Model:
@@ -74,6 +78,12 @@ class Model:
         session = self.sessions["td"]
         try:
             credentials = refresh_tidekeeper_token()
+            if credentials and not credentials_match_session(credentials, session):
+                print(t.warning(
+                    f"tidekeeper is logged into TIDAL user {credentials.get('user_id')}, "
+                    f"this app into {session.user.id}; not copying its tokens"
+                ))
+                credentials = None
             if credentials:
                 session.access_token = credentials["access_token"]
                 session.refresh_token = credentials["refresh_token"]
@@ -97,6 +107,12 @@ class Model:
                 f"TIDAL login failed ({type(error).__name__}): {error}"
             ))
             return False
+        if not credentials_match_session(credentials, session):
+            print(t.warning(
+                f"tidekeeper is now logged into TIDAL user {credentials.get('user_id')}; "
+                f"the app stays on {session.user.id}"
+            ))
+            return True
         session.access_token = credentials["access_token"]
         session.refresh_token = credentials["refresh_token"]
         auth.save_td_session(session)

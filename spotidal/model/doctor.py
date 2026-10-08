@@ -16,6 +16,7 @@ from mutagen.id3 import ID3
 from tqdm import tqdm
 
 from .helpers.td_downloader import (
+    PreviewDownloadError,
     DownloadCancelled, TidalSessionStaleError, refresh_tidekeeper_token,
     clean_tmp, _current_rate_limit_delay,
 )
@@ -697,6 +698,9 @@ class Doctor:
             except DownloadCancelled:
                 stale_session.set()
                 return ("cancelled", label)
+            except PreviewDownloadError as error:
+                stale_session.set()  # every other download would be a preview too
+                return ("preview", label, str(error))
             except Exception as error:
                 return ("failure", label, f"download error: {error}")
             if not result:
@@ -787,6 +791,9 @@ class Doctor:
                     not_found.append((label, rest[0]))
                 elif kind == "failure":
                     failures.append((label, rest[0]))
+                elif kind == "preview":
+                    failures.append((label, rest[0]))
+                    report.fail(f"{rest[0]}; aborting downloads")
                 elif kind == "stale":
                     report.fail("TIDAL session is stale; aborting downloads")
                 elif kind == "cancelled":
