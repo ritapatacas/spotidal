@@ -24,6 +24,25 @@ def pop_not_found_tracks():
     return tracks
 
 
+ORIGINAL_ALBUM_MAX_DURATION_DIFF_S = 3
+
+
+def original_album_duration_diff(choice):
+    """Seconds between the track as Spotify has it and the original-album TIDAL
+    track, or None when either duration is unknown."""
+    sp_ms = (choice.get("sp_track") or {}).get("duration_ms")
+    sp_seconds = sp_ms / 1000 if sp_ms else getattr(choice.get("spotify_track"), "duration", None)
+    original_seconds = getattr(choice.get("original_track"), "duration", None)
+    if not sp_seconds or not original_seconds:
+        return None
+    return abs(sp_seconds - original_seconds)
+
+
+def original_album_duration_matches(choice):
+    diff = original_album_duration_diff(choice)
+    return diff is not None and diff <= ORIGINAL_ALBUM_MAX_DURATION_DIFF_S
+
+
 def pop_original_album_choices():
     """Tracks where the Spotify-reported album differs from the track's
     genuine original studio album (per MusicBrainz), and TIDAL has both as

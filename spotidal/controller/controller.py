@@ -62,9 +62,16 @@ class Controller:
         for account in log.splitlines():
             print(t.busy(account))
 
-    def _select_menu(self, playlists):
-        preselected = self.model.current_selection or set(self.playlists.load())
-        return view.select_menu(playlists, preselected)
+    def _select_menu(self, playlists, preselected=None):
+        """The only way playlists are picked: the saved selection comes
+        pre-checked (unless `preselected` is given) and ctrl-s saves."""
+        if preselected is None:
+            preselected = set(self.playlists.load())
+        return view.select_menu(playlists, preselected, on_save=self._save_selection)
+
+    def _save_selection(self, selection):
+        self.playlists.save(selection)
+        print(t.log(f"selection saved ({len(selection)} playlist(s))"))
 
     def _prompt_url_and(self, on_url):
         url = view.url_menu()
@@ -135,20 +142,9 @@ class Controller:
                         self._run_task(self.app.download_current_missing_tracks)
                         continue
 
-                    if action == SelectionModeMenu.SEARCH[0]:
-                        playlists = (
-                            self.playlists.names()
-                            if menu == MainMenu.DOWNLOAD[0]
-                            else self.playlists.not_selected()
-                        )
-                        selected = view.search_menu(playlists)
-                        if not selected:
-                            continue
-                        self.model.current_selection.add(selected)
-
-                    elif action == SelectionModeMenu.SELECT[0]:
+                    if action == SelectionModeMenu.SELECT[0]:
                         result = self._select_menu(self.playlists.names())
-                        if result is None:
+                        if not result:
                             continue
                         self.model.current_selection = set(result)
 
@@ -238,12 +234,10 @@ class Controller:
                     stats = self._run_task(self.app.get_selection_stats, selection, force_refresh=True)
                     print(t.display_selection_table(stats))
             elif action == DefaultSelectionMenu.CHANGE:
-                selection = view.select_menu(
-                    self.playlists.names(), self.playlists.load()
-                )
-                if selection:
-                    self.playlists.save(selection)
-                    print(t.log("default playlist selection saved"))
+                selection = self._select_menu(self.playlists.names())
+                if selection and set(selection) != set(self.playlists.load()):
+                    # accepting with enter also saves here (ctrl-s already did)
+                    self._save_selection(selection)
 
     def _watch_playlist_files(self):
         selection = set()
@@ -253,13 +247,11 @@ class Controller:
             action = view.selection_mode_menu(True)
             if action in (None, SelectionModeMenu.BACK[0]):
                 return
-            if action == SelectionModeMenu.SEARCH[0]:
-                selected = view.search_menu(self.playlists.not_selected())
-                if selected:
-                    selection.add(selected)
-            elif action == SelectionModeMenu.SELECT[0]:
-                result = view.select_menu(self.playlists.names(), selection)
-                if result is not None:
+            if action == SelectionModeMenu.SELECT[0]:
+                result = self._select_menu(
+                    self.playlists.names(), preselected=selection or None
+                )
+                if result:
                     selection = set(result)
             elif action == SelectionModeMenu.LOAD:
                 selection |= set(self.playlists.load())

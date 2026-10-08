@@ -1,5 +1,5 @@
 from enum import Enum
-from InquirerPy import prompt
+from InquirerPy import inquirer, prompt
 
 
 def _ask(questions, **kwargs):
@@ -522,13 +522,12 @@ class SaveSelectionMenu(MenuBase):
 
 class SelectionModeMenu(MenuBase):
     SELECTION_Q = "how do you want to proceed?"
-    SEARCH = "search", Prompt.SEARCH
     SELECT = "new playlist selection", Prompt.LIST
     BACK = "back", Prompt.LIST
     URL = "url"
     LOAD = "load selection"
     DOWNLOAD_MISSING = "download current missing tracks"
-    SELECTION_OPT = [SEARCH, SELECT, BACK]
+    SELECTION_OPT = [SELECT, BACK]
 
     def __init__(self):
         super().__init__(Prompt.LIST)
@@ -540,7 +539,7 @@ class SelectionModeMenu(MenuBase):
         options = (
             ([self.DOWNLOAD_MISSING] if include_missing_tracks else [])
             + ([self.LOAD] if include_url else [])
-            + [self.SELECT[0], self.SEARCH[0]]
+            + [self.SELECT[0]]
         )
         if include_url:
             options.append(self.URL)
@@ -578,49 +577,110 @@ class URLMenu(MenuBase):
 
 
 class SelectMenu(MenuBase):
-    SELECT_Q = "select playlists (all = a, none = n, invert = i, back = b, save = s)"
+    """The one playlist picker used everywhere: type to search, tab to toggle.
+
+    Select-all / none / invert act on the playlists currently shown, so a search
+    narrows what they affect. They are implemented here because InquirerPy's own
+    "toggle-all-false" inverts instead of clearing.
+    """
+    SELECT_Q = "select playlists"
+    SELECT_HELP = (
+        "type to search · tab toggle · ctrl-a all · ctrl-x none · ctrl-r invert · "
+        "ctrl-s save · enter pick (while searching) / accept · esc back"
+    )
     SELECT_ERR = "select at least one playlist"
 
     def __init__(self):
         super().__init__(Prompt.LIST)
         self.playlists = None
 
-    def display(self, playlists: list, selected=None):
+    def display(self, playlists: list, selected=None, on_save=None):
+        """Returns the chosen playlists (empty list if none, None if cancelled).
+        ctrl-s also calls `on_save(selection)` so the caller can persist it."""
         selected = set(selected or [])
-        choices = [
-            {"name": playlist, "value": playlist, "enabled": playlist in selected}
-            for playlist in playlists
-        ]
-        keybindings_select_list = {
-            "toggle-all-true": [{"key": "a"}],
-            "toggle-all-false": [{"key": "n"}],
-            "toggle-all": [{"key": "i"}],
-            "answer": [{"key": "enter"}, {"key": "s"}],
-            "skip": [{"key": "escape"}, {"key": "b"}],
-        }
-        questions = [
-            {
-                "type": "checkbox",
-                "message": self.SELECT_Q,
-                "name": "selected_playlists",
-                "choices": choices,
-                "mandatory": False,
-                "transformer": lambda result: (
-                    f"{len(result)} selected: {', '.join(result)}" if result else "none"
-                ),
-            }
-        ]
-        response = _ask(questions, keybindings=keybindings_select_list)
-        if not response.get("selected_playlists"):
+        picker = inquirer.fuzzy(
+            message=self.SELECT_Q,
+            choices=[
+                {"name": name, "value": name, "enabled": name in selected}
+                for name in playlists
+            ],
+            multiselect=True,
+            max_height="70%",
+            mandatory=False,
+            long_instruction=self.SELECT_HELP,
+            keybindings={
+                "toggle": [{"key": "tab"}],
+                "skip": [{"key": "escape"}],
+                "answer": [],  # enter is bound below
+            },
+            transformer=lambda result: (
+                f"{len(result)} selected: {', '.join(result)}" if result else "none"
+            ),
+        )
+        save_requested = []
+
+        def set_visible(value):
+            # value None = invert
+            control = picker.content_control
+            for choice in control._filtered_choices:
+                raw = control.choices[choice["index"]]
+                raw["enabled"] = (not raw["enabled"]) if value is None else value
+
+        def toggle_highlighted_and_clear_search():
+            control = picker.content_control
+            try:
+                index = control.selection["index"]
+            except IndexError:  # nothing matches the search
+                picker._buffer.text = ""
+                return
+            raw = control.choices[index]
+            raw["enabled"] = not raw["enabled"]
+            picker._buffer.text = ""
+
+        def accept(event):
+            picker.status["answered"] = True
+            if picker.selected_choices:
+                picker._handle_enter(event)
+            else:
+                picker.status["result"] = []
+                event.app.exit(result=[])
+
+        def on_enter(event):
+            # while searching, enter picks the highlighted playlist and clears
+            # the search so several can be picked in a row; enter with an empty
+            # search accepts what is toggled
+            if picker._buffer.text:
+                toggle_highlighted_and_clear_search()
+            else:
+                accept(event)
+
+        picker.register_kb("enter")(on_enter)
+        picker.register_kb("c-a")(lambda event: set_visible(True))
+        picker.register_kb("c-x")(lambda event: set_visible(False))
+        picker.register_kb("c-r")(lambda event: set_visible(None))
+
+        @picker.register_kb("c-s")
+        def _save(event):
+            save_requested.append(True)
+            accept(event)
+
+        try:
+            result = picker.execute()
+        except KeyboardInterrupt:
+            result = None
+        if result is not None and not result:
             print(self.SELECT_ERR)
-        return response.get("selected_playlists")
+        elif result and save_requested and on_save:
+            on_save(result)
+        return result
 
 
 class OriginalAlbumMenu(MenuBase):
     USE_SPOTIFY = "use the spotify versions"
     USE_ORIGINAL = "use the original album versions"
+    USE_ORIGINAL_IF_SAME_LENGTH = "use the original album versions only when the duration matches"
     REVIEW = "review the list"
-    CHOICE_OPT = [USE_SPOTIFY, USE_ORIGINAL, REVIEW]
+    CHOICE_OPT = [USE_ORIGINAL_IF_SAME_LENGTH, USE_SPOTIFY, USE_ORIGINAL, REVIEW]
 
     def __init__(self):
         super().__init__(Prompt.LIST)
@@ -642,61 +702,55 @@ class OriginalAlbumMenu(MenuBase):
 
 
 class OriginalAlbumReviewMenu(MenuBase):
-    REVIEW_Q = "pick which to use as original (all original = a, all spotify = n, cancel = c, confirm = enter)"
+    REVIEW_Q = "pick which to use as original"
+    REVIEW_HELP = (
+        "pre-checked: duration matches · tab toggle · a all original · n all spotify · "
+        "c cancel · enter confirm"
+    )
 
     def __init__(self):
         super().__init__(Prompt.LIST)
 
-    def display(self, choices):
+    def display(self, choices, preselected=()):
+        """`preselected`: indices of choices to start checked (duration matches)."""
+        def duration(track):
+            seconds = getattr(track, "duration", None)
+            return f"{seconds // 60}:{seconds % 60:02d}" if seconds else "?"
+
         items = [
             {
                 "name": (
                     f"{c['spotify_track'].artist.name} - {c['spotify_track'].name}  |  "
-                    f"spotify: {c['spotify_track'].album.name}  ->  original: {c['original_track'].album.name}"
+                    f"spotify: {c['spotify_track'].album.name} ({duration(c['spotify_track'])})  ->  "
+                    f"original: {c['original_track'].album.name} ({duration(c['original_track'])})"
                 ),
                 "value": i,
-                "enabled": False,
+                "enabled": i in preselected,
             }
             for i, c in enumerate(choices)
         ]
-        keybindings = {
-            "toggle-all-true": [{"key": "a"}],
-            "toggle-all-false": [{"key": "n"}],
-            "answer": [{"key": "enter"}],
-            "skip": [{"key": "escape"}, {"key": "c"}],
-        }
-        questions = [
-            {
-                "type": "checkbox",
-                "message": self.REVIEW_Q,
-                "name": "use_original",
-                "choices": items,
-                "mandatory": False,
-            }
-        ]
-        response = _ask(questions, keybindings=keybindings)
-        return response.get("use_original")
+        picker = inquirer.checkbox(
+            message=self.REVIEW_Q,
+            choices=items,
+            mandatory=False,
+            long_instruction=self.REVIEW_HELP,
+            keybindings={
+                "toggle-all-true": [{"key": "a"}],
+                "answer": [{"key": "enter"}],
+                "skip": [{"key": "escape"}, {"key": "c"}],
+            },
+        )
 
+        # InquirerPy's "toggle-all-false" inverts instead of clearing
+        @picker.register_kb("n")
+        def _none(event):
+            for choice in picker.content_control.choices:
+                choice["enabled"] = False
 
-class SearchMenu(MenuBase):
-    def __init__(self):
-        super().__init__(Prompt.SEARCH)
-        self.playlists = None
-
-    def display(self, playlists: list):
-        questions = [
-            {
-                "type": "fuzzy",
-                "message": "search",
-                "name": "search_playlists",
-                "choices": playlists,
-                "max_height": "70%",
-                "mandatory": False,
-                "keybindings": BACK_KEYBINDINGS,
-            }
-        ]
-        response = _ask(questions)
-        return response.get("search_playlists")
+        try:
+            return picker.execute()
+        except KeyboardInterrupt:
+            return None
 
 
 class ConfirmMenu(MenuBase):

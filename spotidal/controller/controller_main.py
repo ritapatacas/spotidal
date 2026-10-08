@@ -111,7 +111,7 @@ class ControllerMain:
                 self._startup_warnings.append(
                     f"unable to start local library monitor: {error}"
                 )
-        self._sync = Sync(self.model.sessions)
+        self._sync = Sync(self.model.sessions, library_getter=lambda: self._library)
         self._download = Download(self.model.sessions)
         self._doctor = Doctor(self.model, self._settings, self._download)
 
@@ -162,17 +162,21 @@ class ControllerMain:
         return True
 
     def sync(self, e):
-        for p in e if isinstance(e, list) else [e]:
-            info = self._start_playlist_job(p)
-            if info and info.get("sp_id"):
-                self._sync.by_sp_id(info["sp_id"])
-            else:
-                print(t.warning(
-                    f"skipping '{str(p)}': no matching spotify playlist id"
-                ))
+        with self._sync.batch():
+            for p in e if isinstance(e, list) else [e]:
+                info = self._start_playlist_job(p)
+                if info and info.get("sp_id"):
+                    self._sync.by_sp_id(info["sp_id"])
+                else:
+                    print(t.warning(
+                        f"skipping '{str(p)}': no matching spotify playlist id"
+                    ))
 
     def resolve_original_album_choices(self):
-        from ..model.helpers.sync.search import pop_original_album_choices
+        from ..model.helpers.sync.search import (
+            original_album_duration_matches,
+            pop_original_album_choices,
+        )
         from ..model.helpers.cache import track_match_cache
         from ..model.helpers.sync.playlists_handler import get_td_playlists_wrapper
         from ..model.helpers.tidalapi import swap_track_in_playlist
@@ -186,10 +190,21 @@ class ControllerMain:
         if action is None or action == OriginalAlbumMenu.USE_SPOTIFY:
             return  # spotify is already what got used during search
 
+        same_length = {
+            i for i, choice in enumerate(choices)
+            if original_album_duration_matches(choice)
+        }
         if action == OriginalAlbumMenu.USE_ORIGINAL:
             use_original = set(range(len(choices)))
+        elif action == OriginalAlbumMenu.USE_ORIGINAL_IF_SAME_LENGTH:
+            use_original = same_length
+            kept = len(choices) - len(same_length)
+            if kept:
+                print(t.log(f"keeping the spotify version of {kept} track(s) whose duration differs"))
+            if not use_original:
+                return
         else:
-            selected = view.original_album_review_menu(choices)
+            selected = view.original_album_review_menu(choices, preselected=same_length)
             if not selected:
                 print(t.warning("cancelled; keeping the spotify versions"))
                 return
@@ -487,6 +502,8 @@ class ControllerMain:
                     )
                 if local:
                     track_id = local["track_id"]
+                    # remember the match: the sync reuses this row's tidal_id
+                    self._library.set_spotify_id_if_missing(track_id, spotify_id)
                 else:
                     track_id = self._library.upsert_track_from_spotify(
                         title, artist, album, isrc, spotify_id

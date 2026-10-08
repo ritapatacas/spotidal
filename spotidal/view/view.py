@@ -19,7 +19,6 @@ from spotidal.view.prompt import (
     TidekeeperSettingsMenu,
     DefaultSelectionMenu,
     ToggleMenu,
-    SearchMenu,
     SelectMenu,
     OriginalAlbumMenu,
     OriginalAlbumReviewMenu,
@@ -122,21 +121,15 @@ def selection_mode_menu(include_url=False, include_missing_tracks=False):
     action = selection_mode_menu.display(include_url, include_missing_tracks)
     return action
 
-def search_menu(get_remaining_playlists):
-    while True:
-        search_menu = SearchMenu()
-        result = search_menu.display(get_remaining_playlists)
-        return result
-
 def save_menu():
     save_menu = SaveSelectionMenu()
     confirm = save_menu.display()
     if confirm:
         return current_selection
 
-def select_menu(get_remaining_playlists, selected=None):
+def select_menu(get_remaining_playlists, selected=None, on_save=None):
     select_menu = SelectMenu()
-    return select_menu.display(get_remaining_playlists, selected)
+    return select_menu.display(get_remaining_playlists, selected, on_save=on_save)
 
 def url_menu():
     return URLMenu().display()
@@ -144,8 +137,8 @@ def url_menu():
 def original_album_menu(count):
     return OriginalAlbumMenu().display(count)
 
-def original_album_review_menu(choices):
-    return OriginalAlbumReviewMenu().display(choices)
+def original_album_review_menu(choices, preselected=()):
+    return OriginalAlbumReviewMenu().display(choices, preselected)
 
 """ def run():
     global current_selection
