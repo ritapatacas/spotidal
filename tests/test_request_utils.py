@@ -55,6 +55,21 @@ class TestRepeatOnRequestError(unittest.TestCase):
             self.run_async(always)
         self.assertEqual(len(self.slept), 5)
 
+    def test_a_server_error_gives_up_within_two_minutes_but_a_rate_limit_waits_longer(self):
+        async def server():
+            raise spotify_error(500)
+
+        async def limited():
+            raise spotify_error(429)
+
+        with self.assertRaises(spotipy.exceptions.SpotifyException):
+            self.run_async(server)
+        self.assertEqual(self.slept, [1, 5, 15, 30, 60])
+        self.slept.clear()
+        with self.assertRaises(spotipy.exceptions.SpotifyException):
+            self.run_async(limited)
+        self.assertEqual(self.slept, [1, 10, 60, 300, 600])
+
     def test_permanence(self):
         self.assertTrue(request_utils.is_permanent_error(spotify_error(404)))
         self.assertTrue(request_utils.is_permanent_error(spotify_error(403)))

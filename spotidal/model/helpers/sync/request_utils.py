@@ -10,11 +10,25 @@ from ....view.text import Text as t
 PERMANENT_HTTP_STATUSES = {403, 404}
 
 
-def is_permanent_error(error):
-    status = getattr(error, "http_status", None) or getattr(
+def http_status(error):
+    return getattr(error, "http_status", None) or getattr(
         getattr(error, "response", None), "status_code", None
     )
-    return status in PERMANENT_HTTP_STATUSES
+
+
+def is_permanent_error(error):
+    return http_status(error) in PERMANENT_HTTP_STATUSES
+
+
+# seconds to wait before retry number n (n = retries still left). Rate limits (429) need
+# long waits; a 5xx on one request rarely improves after minutes, so it gives up sooner.
+RATE_LIMIT_SCHEDULE = {5: 1, 4: 10, 3: 60, 2: 5 * 60, 1: 10 * 60}
+SERVER_ERROR_SCHEDULE = {5: 1, 4: 5, 3: 15, 2: 30, 1: 60}
+
+
+def retry_schedule(error):
+    status = http_status(error)
+    return SERVER_ERROR_SCHEDULE if status and 500 <= status < 600 else RATE_LIMIT_SCHEDULE
 
 
 async def repeat_on_request_error(function, *args, remaining=5, **kwargs):
@@ -49,8 +63,7 @@ async def repeat_on_request_error(function, *args, remaining=5, **kwargs):
             # job, not kill a run that has hours of other work to do
             raise
         # sleep variable length of time depending on retry number
-        sleep_schedule = {5: 1, 4: 10, 3: 60, 2: 5 * 60, 1: 10 * 60}
-        await asyncio.sleep(sleep_schedule.get(remaining, 1))
+        await asyncio.sleep(retry_schedule(e).get(remaining, 1))
         return await repeat_on_request_error(
             function, *args, remaining=remaining - 1, **kwargs
         )
