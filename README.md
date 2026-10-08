@@ -46,6 +46,8 @@ Installed by `poetry install`: the Python dependencies in `pyproject.toml`.
 poetry run spotidal                    # interactive menu
 poetry run spotidal doctor             # same as `doctor all`
 poetry run spotidal doctor playlists   # also: missing | mp3 | all
+poetry run spotidal nightly --check    # which Spotify/TIDAL accounts? (changes nothing)
+poetry run spotidal nightly            # unattended catch-up: db <- Spotify, retry TIDAL, download what is missing
 poetry run spotidal harvest            # Discogs genre harvest
 poetry run spotidal harvest rym [selection|all|<playlist>] [--retry-unmatched] [--max-pages N]
 ```

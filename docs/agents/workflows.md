@@ -313,3 +313,64 @@ BPM closeness (within a tolerance fraction of the seed BPM), and shared genre/st
 mirroring how a DJ would judge a mix by ear, not a generic "similar tracks" measure.
 BPM/key come from `RekordboxImport` (`rekordbox.py`), so this view is only useful for
 tracks Rekordbox has already analyzed.
+
+## 7. The unattended run (`spotidal nightly`)
+
+`spotidal/controller/nightly.py`. Never prompts. Options: `--all` (every Spotify playlist
+instead of the saved selection), `--no-retry`, `--no-download`, `--check` (print the
+accounts and stop), `--force-account`.
+
+1. **database** — `sync_playlists_from_spotify` per playlist, so one failure does not stop
+   the others. The db is the reference; TIDAL is not touched.
+2. **tidal** — only playlists whose membership changed or that still have members without
+   a `tidal_id`. Their cached "not found" is dropped first (otherwise a miss blocks a retry
+   for a week), then `sync([name])`, then `resolve_original_album_choices(auto=True)`
+   (original album only where the duration matches).
+3. **files** — `reconcile_library`, then the missing-tracks downloader on what the db has a
+   `tidal_id` for but no file for, up to three rounds (a stale session is refreshed
+   between rounds), then reconcile again.
+
+Every step is retried (3 attempts, growing delay) and isolated; tracebacks go to
+`~/.config/spotidal/logs/nightly-<timestamp>.log`, the console shows one line per event.
+`td_downloader.NONINTERACTIVE` makes any TIDAL login that needs a browser raise
+`InteractiveLoginRequired` instead of waiting; the run then skips what needs TIDAL and says
+so in the summary. Before anything else it checks that the logged-in TIDAL account owns at
+least half of the TIDAL playlists the db mirrored earlier, so the wrong account is refused.
+macOS is kept awake with `caffeinate -i -w <pid>`.
+
+### TIDAL previews (read before touching downloads)
+
+A TIDAL account without a working subscription downloads ~30 s previews, saved as normal
+files whose FLAC header still says the full length. So **duration from tags/header proves
+nothing**; only decoding the end of the file does (`helpers/preview_guard.py`).
+
+- `td_downloader.download_url` runs the guard on every newly downloaded file *before* the
+  library import and the automatic MP3 conversion; a preview is moved to
+  `~/.config/spotidal/previews/`, `PREVIEWS_DETECTED` is set and `PreviewDownloadError` is
+  raised. The missing-tracks downloader and `nightly` stop at the first one.
+- `scripts/find_preview_files.py` finds previews already in the library (dry run by default)
+  and, with `--apply`, moves them (flac + mp3) to `<download dir>/../_previews/` and
+  reconciles the db so those tracks show as not downloaded again.
+- The app's TIDAL session (playlists) and tidekeeper (downloads) may be different accounts on
+  purpose; tokens are never copied between them when the user ids differ.
+  `spotidal tidekeeper-login` logs only the downloader in.
+- TIDAL's subscription endpoint reports `ACTIVE (FREE)` for an account that still only gets
+  previews, so it cannot be used to decide whether downloads will work.
+
+### Reorganising playlists (merge / rename / remove)
+
+Always in this order, with spotidal closed (scripts in `scripts/`, all dry-run by default):
+
+1. `export_spotify_playlist.py` — snapshot (json + csv) with every `added_at`, **before** anything is merged.
+2. `compare_playlists.py A B` — what two playlists share.
+3. `merge_spotify_playlists.py SOURCE TARGET --apply` — inserts oldest first at the start of the target
+   when all are older than its first entry; writes a merge record with the original dates. Spotify
+   itself cannot keep the date.
+4. `reorganize_db_playlists.py` — db names follow Spotify's (matched by id), links, removes merged
+   playlists (moving their tracks to the destination), updates `selection.json`.
+5. `nightly --db-only [--playlist NAME]` — pull the new content into the db.
+6. `import_added_at.py --apply` — original dates from the snapshots and merge records.
+7. `reorganize_tidal_playlists.py` — inspect; `--rename-swap` / `--rename "old=>new"` are
+   non-destructive; `--delete` saves the track ids to a csv first.
+8. `playlist_status.py`, `check_spotify_playlists.py` — verify.
+
