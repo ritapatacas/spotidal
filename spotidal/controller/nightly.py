@@ -315,11 +315,17 @@ class Nightly:
         self.log.line(f"files: {len(self._tidal_entries)} track(s) of those are not on disk")
 
     # -- run -------------------------------------------------------------
-    def run(self, names, retry_not_found=True, download=True, database_only=False):
+    def run(self, names, retry_not_found=True, download=True, database_only=False, files_only=False):
         started = time.monotonic()
         self.log.line(f"nightly run on {len(names)} playlist(s); log: {self.log.path}")
         interrupted = False
         try:
+            if files_only:
+                # the db and the TIDAL playlists are already up to date (a run just did them):
+                # go straight to reconciling the disk and downloading
+                self.log.line("files only: skipping the Spotify and TIDAL phases")
+                self.phase_files(names)
+                return self.summary(names, started, False)
             synced, diffs = self.phase_database(names)
             if not database_only:
                 self.phase_tidal(synced, diffs, retry_not_found)
@@ -358,7 +364,7 @@ def run_nightly_cli(controller, args):
     """Entry point for `spotidal nightly [--all] [--no-retry] [--no-download]
     [--check] [--force-account] [--accept-account] [--restore-since YYYY-MM-DD]
     [--tidal-only-playlists] [--tidal-playlist NAME ...]
-    [--db-only] [--playlist NAME ...]`."""
+    [--db-only] [--files-only] [--playlist NAME ...]`."""
     app = controller.app
     if not getattr(app, "_library", None):
         print("the library database is unavailable (is the external disk mounted?); nothing to do")
@@ -464,6 +470,7 @@ def run_nightly_cli(controller, args):
         retry_not_found="--no-retry" not in args,
         download="--no-download" not in args and subscription_active is not False,
         database_only="--db-only" in args,
+        files_only="--files-only" in args,
     )
     if summary["interrupted"]:
         return 130

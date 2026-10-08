@@ -318,7 +318,8 @@ tracks Rekordbox has already analyzed.
 
 `spotidal/controller/nightly.py`. Never prompts. Options: `--all` (every Spotify playlist
 instead of the saved selection), `--no-retry`, `--no-download`, `--check` (print the
-accounts and stop), `--force-account`.
+accounts and stop), `--force-account`, `--db-only` (phase 1 only), `--files-only` (phase 3 only: use it
+to resume downloads after a run that already did the Spotify and TIDAL phases).
 
 1. **database** — `sync_playlists_from_spotify` per playlist, so one failure does not stop
    the others. The db is the reference; TIDAL is not touched.

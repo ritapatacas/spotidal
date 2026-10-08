@@ -360,6 +360,18 @@ class TestDownloads(NightlyTestCase):
         self.assertEqual(app.download_rounds, [])
         self.assertEqual(app.reconciles, 0)
 
+    def test_files_only_skips_spotify_and_tidal_and_goes_straight_to_the_downloads(self):
+        app = FakeApp(["a", "b"], diffs={"a": {"added": 1, "removed": 0}}, unresolved={"a": ["sp1"]})
+        app.missing = {"1": {"label": "x"}, "2": {"label": "y"}}
+        pulled = []
+        app.sync_playlists_from_spotify = lambda names: pulled.append(names) or names
+        _, summary = self.run_nightly(app, files_only=True)
+        self.assertEqual(pulled, [])                    # no Spotify pull
+        self.assertEqual(app.synced, [])                # no TIDAL sync
+        self.assertEqual(app.forgotten, [])             # and nothing forgotten for a re-search
+        self.assertEqual(app.download_rounds, [2])
+        self.assertGreaterEqual(app.reconciles, 1)
+
     def test_no_download_flag(self):
         app = FakeApp(["a"])
         app.missing = {"1": {"label": "x"}}
