@@ -35,12 +35,23 @@ def get_user_playlist_mappings(
         )
     return results
 
+def _tracks_with_added_at(items):
+    """The track of every playlist item, carrying the item's "added on" date."""
+    tracks = []
+    for item in items:
+        track = item["track"]
+        if track is None:
+            continue
+        if item.get("added_at"):
+            track["added_at"] = item["added_at"]
+        tracks.append(track)
+    return tracks
+
+
 async def _fetch_all_from_sp_in_chunks(fetch_function: Callable) -> List[dict]:
     output = []
     results = fetch_function(0)
-    output.extend(
-        [item["track"] for item in results["items"] if item["track"] is not None]
-    )
+    output.extend(_tracks_with_added_at(results["items"]))
 
     # Get all the remaining tracks in parallel
     if results["next"]:
@@ -56,13 +67,7 @@ async def _fetch_all_from_sp_in_chunks(fetch_function: Callable) -> List[dict]:
             bar_format="{desc}: {percentage:3.0f}%|{bar:20}| {n_fmt}/{total_fmt}",
         )
         for r in extra_results:
-            output.extend(
-                [
-                    item["track"]
-                    for item in r["items"]
-                    if item["track"] is not None
-                ]
-            )
+            output.extend(_tracks_with_added_at(r["items"]))
 
     return output
 
@@ -105,7 +110,7 @@ async def get_tracks_from_sp_playlist(
     sp_session: spotipy.Spotify, sp_playlist
 ):
     def _get_tracks_from_sp_playlist(offset: int, playlist_id: str):
-        fields = "next,total,limit,items(track(name,album(name,artists),artists,track_number,duration_ms,id,external_ids(isrc))),type"
+        fields = "next,total,limit,items(added_at,track(name,album(name,artists),artists,track_number,duration_ms,id,external_ids(isrc))),type"
         return sp_session.playlist_tracks(
             playlist_id=playlist_id, fields=fields, offset=offset
         )

@@ -292,6 +292,19 @@ class MusicLibrary:
                 connection.execute("ALTER TABLE tracks ADD COLUMN review_reason TEXT")
             if "reviewed_at" not in track_columns:
                 connection.execute("ALTER TABLE tracks ADD COLUMN reviewed_at TEXT")
+            if "first_added_at" not in track_columns:
+                # earliest Spotify "added on" ever seen for this track (never moves later)
+                connection.execute("ALTER TABLE tracks ADD COLUMN first_added_at TEXT")
+            membership_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(playlist_tracks)")
+            }
+            if "added_at" not in membership_columns:
+                # earliest known "added on" of this track in this playlist
+                connection.execute("ALTER TABLE playlist_tracks ADD COLUMN added_at TEXT")
+            if "tidal_not_found_at" not in track_columns:
+                # last time a TIDAL search for this track's Spotify id came up
+                # empty; NULL = never searched (or found: tidal_id wins)
+                connection.execute("ALTER TABLE tracks ADD COLUMN tidal_not_found_at TEXT")
             playlist_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(playlists)")
             }
@@ -679,6 +692,33 @@ class MusicLibrary:
                 result.update({spotify_id: tidal_id for spotify_id, tidal_id in rows})
         return result
 
+    def set_tidal_id_by_spotify_id(self, spotify_id, tidal_id):
+        """Overwrite the tidal_id of the track with this Spotify id. For a
+        deliberate choice (e.g. the user picked the original album version);
+        the sync fills only empty ids and never uses this."""
+        if not spotify_id:
+            return
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE tracks SET tidal_id=?, tidal_not_found_at=NULL, updated_at=? "
+                "WHERE spotify_id=?",
+                (str(tidal_id), _now(), spotify_id),
+            )
+
+    def mark_tidal_not_found(self, spotify_ids):
+        """Remember that a TIDAL search for these Spotify ids found nothing, so
+        "not on TIDAL" can be told apart from "never searched"."""
+        spotify_ids = [s for s in spotify_ids if s]
+        if not spotify_ids:
+            return
+        now = _now()
+        with self._connect() as connection:
+            connection.executemany(
+                "UPDATE tracks SET tidal_not_found_at=? "
+                "WHERE spotify_id=? AND tidal_id IS NULL",
+                [(now, spotify_id) for spotify_id in spotify_ids],
+            )
+
     def set_spotify_id_if_missing(self, track_id, spotify_id):
         """Link a Spotify id to a track row found by ISRC/title, so the sync can
         reuse the tidal_id that row already carries. Keeps an existing id."""
@@ -697,7 +737,7 @@ class MusicLibrary:
         now = _now()
         with self._connect() as connection:
             connection.executemany(
-                "UPDATE tracks SET tidal_id=?, updated_at=? "
+                "UPDATE tracks SET tidal_id=?, tidal_not_found_at=NULL, updated_at=? "
                 "WHERE spotify_id=? AND tidal_id IS NULL",
                 [(str(tidal_id), now, spotify_id) for spotify_id, tidal_id in mapping.items()],
             )
@@ -1278,7 +1318,13 @@ class MusicLibrary:
                 "INSERT INTO playlists(playlist_id,name,spotify_playlist_id,tidal_playlist_id,total_tracks,matched_tracks,owner,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET spotify_playlist_id=COALESCE(excluded.spotify_playlist_id, playlists.spotify_playlist_id), tidal_playlist_id=COALESCE(excluded.tidal_playlist_id, playlists.tidal_playlist_id), total_tracks=COALESCE(excluded.total_tracks, playlists.total_tracks), matched_tracks=COALESCE(excluded.matched_tracks, playlists.matched_tracks), owner=COALESCE(excluded.owner, playlists.owner), updated_at=excluded.updated_at",
                 (playlist_id, name, spotify_playlist_id, tidal_playlist_id, total_tracks, matched_tracks, owner, now, now),
             )
-        return playlist_id
+            # the id is a hash of the name only when the row is created; a renamed
+            # playlist keeps its original id, and writing membership under the
+            # computed one would hit another playlist (or break the foreign key)
+            row = connection.execute(
+                "SELECT playlist_id FROM playlists WHERE name = ?", (name,)
+            ).fetchone()
+        return row[0]
 
     def add_playlist_tracks(self, playlist_id, track_ids):
         with self._connect() as connection:
@@ -1287,7 +1333,7 @@ class MusicLibrary:
                 [(playlist_id, track_id) for track_id in set(track_ids)],
             )
 
-    def replace_playlist_tracks(self, playlist_id, track_ids):
+    def replace_playlist_tracks(self, playlist_id, track_ids, added_at=None):
         """Make playlist_tracks membership match `track_ids` exactly.
 
         Used by the Spotify->DB sync so tracks removed from the live
@@ -1312,7 +1358,31 @@ class MusicLibrary:
                 "INSERT OR IGNORE INTO playlist_tracks(playlist_id,track_id) VALUES(?,?)",
                 [(playlist_id, track_id) for track_id in track_ids],
             )
+            for track_id, when in (added_at or {}).items():
+                self._note_added_at(connection, playlist_id, track_id, when)
         return {"added": len(track_ids - existing), "removed": len(to_remove)}
+
+    @staticmethod
+    def _note_added_at(connection, playlist_id, track_id, when):
+        """Remember a Spotify "added on" date, keeping the earliest ever seen,
+        both for the track overall and for its place in this playlist."""
+        if not when:
+            return
+        connection.execute(
+            "UPDATE tracks SET first_added_at = ? WHERE track_id = ? "
+            "AND (first_added_at IS NULL OR first_added_at > ?)",
+            (when, track_id, when),
+        )
+        if playlist_id:
+            connection.execute(
+                "UPDATE playlist_tracks SET added_at = ? WHERE playlist_id = ? AND track_id = ? "
+                "AND (added_at IS NULL OR added_at > ?)",
+                (when, playlist_id, track_id, when),
+            )
+
+    def note_added_at(self, track_id, when, playlist_id=None):
+        with self._connect() as connection:
+            self._note_added_at(connection, playlist_id, track_id, when)
 
     def upsert_track_from_spotify(self, title, artist, album, isrc, spotify_id):
         """Create (or update identifying fields on) a track row sourced from
@@ -1352,7 +1422,8 @@ class MusicLibrary:
     def missing_downloads_for_playlists(self, names):
         """Tracks in the given playlists (by current DB membership) with no
         local file on disk, backend-agnostic (any `files` row counts,
-        regardless of whether it came from TIDAL or Soulseek).
+        regardless of whether it came from TIDAL or Soulseek). A file linked to
+        another row with the same tidal_id counts too.
         """
         if not names:
             return []
@@ -1360,17 +1431,169 @@ class MusicLibrary:
         with self._connect() as connection:
             return connection.execute(
                 f"SELECT DISTINCT p.name, t.track_id, t.title, t.artist, t.album, "
-                "t.isrc, t.spotify_id, t.tidal_id "
+                "t.isrc, t.spotify_id, t.tidal_id, "
+                "CASE WHEN t.tidal_id IS NOT NULL THEN 'found' "
+                "     WHEN t.tidal_not_found_at IS NOT NULL THEN 'not_found' "
+                "     ELSE 'unsearched' END "
                 "FROM playlists p "
                 "JOIN playlist_tracks pt ON pt.playlist_id = p.playlist_id "
                 "JOIN tracks t ON t.track_id = pt.track_id "
                 "WHERE p.name IN "
                 f"({placeholders}) AND NOT EXISTS ("
-                "  SELECT 1 FROM files f WHERE f.track_id = t.track_id "
-                "  AND f.missing_at IS NULL"
+                # a file counts for this track, or for any other row with the
+                # same tidal_id: the db often holds the same song twice (the
+                # playlist's row and the row the downloaded file was imported as)
+                "  SELECT 1 FROM files f JOIN tracks t2 ON t2.track_id = f.track_id "
+                "  WHERE f.missing_at IS NULL AND ("
+                "    t2.track_id = t.track_id "
+                "    OR (t.tidal_id IS NOT NULL AND t2.tidal_id = t.tidal_id))"
                 ") ORDER BY p.name, t.title COLLATE NOCASE",
                 list(names),
             ).fetchall()
+
+    # -- playlist management (rename / link / merge / delete) ---------------
+    def rename_playlists(self, mapping):
+        """Rename several playlists at once, safely for swaps and chains: the
+        name column is UNIQUE, so everything goes through temporary names inside
+        one transaction. mapping: {old name: new name}. Raises ValueError (and
+        changes nothing) if an old name is missing or a new name would collide
+        with a playlist outside the mapping."""
+        mapping = {old: new for old, new in mapping.items() if old != new}
+        if not mapping:
+            return 0
+        with self._connect() as connection:
+            names = {row[0] for row in connection.execute("SELECT name FROM playlists")}
+            missing = [old for old in mapping if old not in names]
+            if missing:
+                raise ValueError(f"no such playlist(s): {missing}")
+            clashes = [new for new in mapping.values() if new in names and new not in mapping]
+            if clashes:
+                raise ValueError(f"name(s) already taken: {clashes}")
+            if len(set(mapping.values())) != len(mapping):
+                raise ValueError("two playlists would get the same name")
+            for index, old in enumerate(mapping):
+                connection.execute(
+                    "UPDATE playlists SET name = ? WHERE name = ?", (f"__renaming_{index}__", old)
+                )
+            for index, old in enumerate(mapping):
+                connection.execute(
+                    "UPDATE playlists SET name = ?, updated_at = ? WHERE name = ?",
+                    (mapping[old], _now(), f"__renaming_{index}__"),
+                )
+        return len(mapping)
+
+    def set_spotify_playlist_id(self, name, spotify_playlist_id):
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE playlists SET spotify_playlist_id = ?, updated_at = ? WHERE name = ?",
+                (spotify_playlist_id, _now(), name),
+            )
+        return cursor.rowcount
+
+    def playlist_member_rows(self, name):
+        """[(track_id, isrc, title, artist, added_at)] of a playlist's members."""
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT t.track_id, t.isrc, t.title, t.artist, pt.added_at FROM playlists p "
+                "JOIN playlist_tracks pt ON pt.playlist_id = p.playlist_id "
+                "JOIN tracks t ON t.track_id = pt.track_id WHERE p.name = ?",
+                (name,),
+            ).fetchall()
+
+    def add_members_by_name(self, name, members):
+        """Add tracks to a playlist by name. members: [(track_id, added_at or None)];
+        existing members are kept and their added_at only ever moves earlier."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT playlist_id FROM playlists WHERE name = ?", (name,)
+            ).fetchone()
+            if not row:
+                raise ValueError(f"no such playlist: {name!r}")
+            playlist_id = row[0]
+            connection.executemany(
+                "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id) VALUES(?, ?)",
+                [(playlist_id, track_id) for track_id, _ in members],
+            )
+            for track_id, when in members:
+                self._note_added_at(connection, playlist_id, track_id, when)
+        return len(members)
+
+    def delete_playlist(self, name):
+        """Delete a playlist and its membership rows (tracks and files stay).
+        Returns how many membership rows went with it."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT playlist_id FROM playlists WHERE name = ?", (name,)
+            ).fetchone()
+            if not row:
+                return None
+            removed = connection.execute(
+                "DELETE FROM playlist_tracks WHERE playlist_id = ?", (row[0],)
+            ).rowcount
+            connection.execute("DELETE FROM playlists WHERE playlist_id = ?", (row[0],))
+        return removed
+
+    def tidal_playlist_ids(self):
+        """{tidal playlist id: name} for every playlist the db has mirrored."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT tidal_playlist_id, name FROM playlists "
+                "WHERE tidal_playlist_id IS NOT NULL"
+            ).fetchall()
+        return {str(playlist_id): name for playlist_id, name in rows}
+
+    def tracks_that_lost_their_file_since(self, day):
+        """[(tidal_id, title, artist)] for tracks whose file was marked missing
+        on/after `day` (YYYY-MM-DD) and that have no live file under that tidal
+        id, playlist or not. Used to put a library back after files were removed."""
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT DISTINCT t.tidal_id, t.title, t.artist FROM files f "
+                "JOIN tracks t ON t.track_id = f.track_id "
+                "WHERE f.missing_at IS NOT NULL AND date(f.missing_at) >= date(?) "
+                "AND t.tidal_id IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM files g JOIN tracks t2 ON t2.track_id = g.track_id "
+                "  WHERE g.missing_at IS NULL AND t2.tidal_id = t.tidal_id"
+                ") ORDER BY t.artist, t.title",
+                (day,),
+            ).fetchall()
+
+    def expected_tidal_counts(self, names):
+        """{playlist name: number of distinct tidal ids among its members}, i.e.
+        how many tracks the TIDAL copy of the playlist should have."""
+        if not names:
+            return {}
+        placeholders = ",".join("?" for _ in names)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT p.name, COUNT(DISTINCT t.tidal_id) FROM playlists p "
+                "JOIN playlist_tracks pt ON pt.playlist_id = p.playlist_id "
+                "JOIN tracks t ON t.track_id = pt.track_id "
+                f"WHERE p.name IN ({placeholders}) AND t.tidal_id IS NOT NULL "
+                "GROUP BY p.name",
+                list(names),
+            ).fetchall()
+        return {name: count for name, count in rows}
+
+    def unresolved_spotify_ids_by_playlist(self, names):
+        """{playlist name: [spotify ids]} for the members that have a Spotify id
+        but no TIDAL id yet (not found on TIDAL, or never searched)."""
+        if not names:
+            return {}
+        placeholders = ",".join("?" for _ in names)
+        result = {}
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT DISTINCT p.name, t.spotify_id FROM playlists p "
+                "JOIN playlist_tracks pt ON pt.playlist_id = p.playlist_id "
+                "JOIN tracks t ON t.track_id = pt.track_id "
+                f"WHERE p.name IN ({placeholders}) "
+                "AND t.tidal_id IS NULL AND t.spotify_id IS NOT NULL",
+                list(names),
+            ).fetchall()
+        for name, spotify_id in rows:
+            result.setdefault(name, []).append(spotify_id)
+        return result
 
     def mark_missing(self, location_id, path):
         with self._connect() as connection:

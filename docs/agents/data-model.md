@@ -21,7 +21,7 @@ existing database to be dropped.
 | Table | Key columns | Notes |
 | --- | --- | --- |
 | `schema_migrations` | `version`, `applied_at` | Migration bookkeeping. |
-| `tracks` | `track_id` (uuid7 TEXT PK), `title`, `artist`, `album`, `isrc`, `spotify_id`, `tidal_id`, `year`, `genre`, `style`, `review_reason`, `reviewed_at` | The canonical track. Indexed on `isrc`, `spotify_id`, `tidal_id`. `review_reason`/`reviewed_at` back the playlist-consistency audit's "flagged" bucket — `NULL` means not flagged (or cleared on a later clean re-check); see [workflows.md](workflows.md) section 3. |
+| `tracks` | `track_id` (uuid7 TEXT PK), `title`, `artist`, `album`, `isrc`, `spotify_id`, `tidal_id`, `tidal_not_found_at`, `first_added_at`, `year`, `genre`, `style`, `review_reason`, `reviewed_at` | The canonical track. Indexed on `isrc`, `spotify_id`, `tidal_id`. `review_reason`/`reviewed_at` back the playlist-consistency audit's "flagged" bucket — `NULL` means not flagged (or cleared on a later clean re-check); see [workflows.md](workflows.md) section 3. |
 | `locations` | `location_id`, `name` UNIQUE, `root_path`, `type` | A scanned root directory. Supports multiple libraries (`otherLocations` in settings). |
 | `files` | `file_id`, `track_id` → `tracks`, `location_id` → `locations`, `format`, `path`, `filename`, `bitrate`, `sample_rate`, `bit_depth`, `file_size`, `missing_at`, `source` (default `'tidal'`), `UNIQUE(location_id, path)` | One row per physical file. One track may have both a FLAC and an MP3 row. `source` records which download backend produced the file (`'tidal'` or `'soulseek'`). |
 | `playlists` | `playlist_id`, `name` **UNIQUE**, `spotify_playlist_id`, `tidal_playlist_id`, `total_tracks`, `matched_tracks` | See the caveat below. |
@@ -67,6 +67,10 @@ This is the most common source of duplicated work. These already exist:
 - `audit_playlist(name)` — per-track detail, same TIDAL-mirror-vs-local basis as above.
 - `file_details_for_tidal_id(tidal_id)`
 - `tidal_ids_by_spotify_id(spotify_ids)` / `fill_tidal_ids_by_spotify_id(mapping)` — used by the sync to skip tracks already resolved to a TIDAL id; fill only writes where `tidal_id IS NULL`.
+- `rename_playlists({old: new})` — atomic, safe for swaps (the name column is UNIQUE, so it goes through temporary names). `delete_playlist(name)` removes membership first (no ON DELETE CASCADE), never tracks or files. `set_spotify_playlist_id`, `playlist_member_rows`, `add_members_by_name`.
+- **`playlist_id` is a hash of the name only when the row is created.** A renamed playlist keeps its original id, so never recompute it from the name: `upsert_playlist` returns the stored id (it used to return the computed one, which made the sync of a renamed playlist write into another playlist's row or fail the foreign key).
+- **"Added on" dates:** `tracks.first_added_at` (earliest Spotify `added_at` ever seen for the track) and `playlist_tracks.added_at` (earliest in that playlist). They only ever move earlier (`replace_playlist_tracks(..., added_at=)`, `note_added_at`), so a merge — after which Spotify says "added today" — cannot overwrite the original. Spotify cannot set `added_at`; `scripts/import_added_at.py` brings the dates back from the snapshots.
+- `mark_tidal_not_found(spotify_ids)` — records `tracks.tidal_not_found_at` when a TIDAL search found nothing. A track's TIDAL status is derived, never stored: `found` if `tidal_id` is set, else `not_found` if `tidal_not_found_at` is set, else `unsearched`. `missing_downloads_for_playlists` returns it as its last column and the not-downloaded CSV/summary break the list down by it.
 
 **Review queue** (playlist-consistency audit; see [workflows.md](workflows.md) section 3)
 - `find_track_by_isrc(isrc)` — primary lookup; ISRC alone is unreliable across TIDAL vs
