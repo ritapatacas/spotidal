@@ -34,6 +34,24 @@ class TestPreviewGuard(unittest.TestCase):
         self.assertGreater(preview_guard.header_seconds(path), 55)
         self.assertTrue(preview_guard.is_truncated(path))
 
+    def test_a_30_second_clip_is_a_preview(self):
+        path = self.make_flac("clip.flac", 120)
+        data = path.read_bytes()
+        path.write_bytes(data[: int(len(data) * 0.2)])        # ~24 s of audio, header says 120 s
+        kind, header, decoded = preview_guard.classify(path)
+        self.assertEqual(kind, "preview")
+        self.assertGreater(header, 100)
+        self.assertLess(decoded, preview_guard.PREVIEW_MAX_SECONDS)
+
+    def test_a_long_file_cut_part_way_is_incomplete_not_a_preview(self):
+        path = self.make_flac("cut.flac", 180)
+        data = path.read_bytes()
+        path.write_bytes(data[: int(len(data) * 0.6)])        # ~108 s of audio, header says 180 s
+        self.assertEqual(preview_guard.classify(path)[0], "incomplete")
+
+    def test_a_complete_file_is_ok_and_a_long_track_is_not_misjudged(self):
+        self.assertEqual(preview_guard.classify(self.make_flac("full.flac", 200))[0], "ok")
+
     def test_short_tracks_are_never_flagged(self):
         path = self.make_flac("short.flac", 20)
         data = path.read_bytes()
@@ -58,6 +76,39 @@ class TestPreviewGuard(unittest.TestCase):
         moved_again = preview_guard.quarantine(again, quarantine)
         self.assertNotEqual(moved, moved_again)
         self.assertEqual(moved.read_bytes(), b"1")
+
+
+class TestPreviewStreak(unittest.TestCase):
+    """One preview among good downloads is that track's problem; three in a row is the account's."""
+
+    def setUp(self):
+        from spotidal.model.helpers import td_downloader
+        self.td = td_downloader
+        td_downloader.PREVIEWS_DETECTED.clear()
+        td_downloader.register_download_outcome("ok")
+        self.addCleanup(td_downloader.PREVIEWS_DETECTED.clear)
+        self.addCleanup(td_downloader.register_download_outcome, "ok")
+
+    def test_a_single_preview_does_not_stop_anything(self):
+        self.td.register_download_outcome("preview")
+        self.assertFalse(self.td.PREVIEWS_DETECTED.is_set())
+
+    def test_three_in_a_row_flag_the_account(self):
+        for _ in range(3):
+            self.td.register_download_outcome("preview")
+        self.assertTrue(self.td.PREVIEWS_DETECTED.is_set())
+
+    def test_a_good_download_resets_the_count(self):
+        self.td.register_download_outcome("preview"); self.td.register_download_outcome("preview")
+        self.td.register_download_outcome("ok")
+        self.td.register_download_outcome("preview"); self.td.register_download_outcome("preview")
+        self.assertFalse(self.td.PREVIEWS_DETECTED.is_set())
+
+    def test_an_incomplete_download_neither_counts_nor_resets(self):
+        self.td.register_download_outcome("preview")
+        self.td.register_download_outcome("incomplete")
+        self.td.register_download_outcome("preview"); self.td.register_download_outcome("preview")
+        self.assertTrue(self.td.PREVIEWS_DETECTED.is_set())
 
 
 if __name__ == "__main__":

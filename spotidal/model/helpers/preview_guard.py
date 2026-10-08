@@ -47,15 +47,43 @@ def decodable_seconds_near_end(path, header, probe=TAIL_PROBE_SECONDS):
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
-def is_truncated(path):
-    """True if the file claims to be longer than the audio it actually holds."""
+PREVIEW_MAX_SECONDS = 45   # a TIDAL preview holds ~30 s of audio
+
+
+def decoded_seconds(path):
+    """How many seconds of audio the file really holds (a full decode; flac decodes far
+    faster than real time, a 61-minute file takes about a second). None if it cannot be told."""
+    try:
+        run = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-v", "error", "-stats", "-i", str(path), "-f", "null", "-"],
+            capture_output=True, text=True, timeout=600,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    times = _TIME_RE.findall((run.stderr or "").replace("\r", "\n"))
+    if not times:
+        return 0.0
+    hours, minutes, seconds = times[-1]
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def classify(path):
+    """('ok' | 'preview' | 'incomplete', header seconds, audio seconds).
+    preview: only a ~30 s clip exists (an account without a working subscription).
+    incomplete: far more than a clip but still short of what the header promises
+    (a stream that was cut). Short tracks and anything unreadable count as 'ok'."""
     header = header_seconds(path)
-    if not header or header < MIN_HEADER_SECONDS:
-        return False
-    if not shutil.which("ffmpeg"):
-        return False
-    decoded = decodable_seconds_near_end(path, header)
-    return decoded is not None and decoded < 1.0
+    if not header or header < MIN_HEADER_SECONDS or not shutil.which("ffmpeg"):
+        return "ok", header, None
+    decoded = decoded_seconds(path)
+    if decoded is None or decoded >= header - max(3.0, 0.02 * header):
+        return "ok", header, decoded
+    return ("preview" if decoded <= PREVIEW_MAX_SECONDS else "incomplete"), header, decoded
+
+
+def is_truncated(path):
+    """True for any file that holds less audio than it claims (preview or incomplete)."""
+    return classify(path)[0] != "ok"
 
 
 def quarantine(path, destination=QUARANTINE_DIR):

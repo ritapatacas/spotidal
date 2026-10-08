@@ -123,10 +123,32 @@ class InteractiveLoginRequired(RuntimeError):
 # Set as soon as a download turns out to be a ~30 s preview: the account in use
 # has no working subscription, so every following download would be one too.
 PREVIEWS_DETECTED = threading.Event()
+PREVIEW_STREAK_LIMIT = 3
+_PREVIEW_STREAK = 0
+_PREVIEW_LOCK = threading.Lock()
+
+
+def register_download_outcome(kind):
+    """Count 30 s previews in a row. One preview among good downloads is a problem with
+    that track (region/label restrictions); several in a row mean the account has no
+    working subscription, and only then PREVIEWS_DETECTED is set. Returns the streak."""
+    global _PREVIEW_STREAK
+    with _PREVIEW_LOCK:
+        if kind == "preview":
+            _PREVIEW_STREAK += 1
+            if _PREVIEW_STREAK >= PREVIEW_STREAK_LIMIT:
+                PREVIEWS_DETECTED.set()
+        elif kind == "ok":
+            _PREVIEW_STREAK = 0
+        return _PREVIEW_STREAK
 
 
 class PreviewDownloadError(RuntimeError):
-    """TIDAL served a preview instead of the track (account without subscription)."""
+    """TIDAL served a ~30 s preview instead of the track."""
+
+
+class IncompleteDownloadError(RuntimeError):
+    """The downloaded file holds only part of the track (a cut stream); retry later."""
 
 
 class TidalSessionStaleError(RuntimeError):
@@ -795,21 +817,30 @@ def download_url(
                 "database metadata was not updated for: "
                 + ", ".join(reported_titles + skipped_titles)
             ))
-        # Before anything is imported or converted: a preview must not become a
-        # library file (its header still claims the full length).
-        previews = [
-            f for f in completed_files
-            if f not in skipped_files and preview_guard.is_truncated(f)
-        ]
-        if previews:
-            PREVIEWS_DETECTED.set()
-            for preview in previews:
-                moved = preview_guard.quarantine(preview)
-                tqdm.write(t.error(f"preview, not the full track; moved to {moved}"))
-            completed_files = [f for f in completed_files if f not in previews]
-            raise PreviewDownloadError(
-                "TIDAL served a 30 s preview instead of the track: this account has no "
-                "working subscription for downloads"
+        # Before anything is imported or converted: a preview or a cut file must not become
+        # a library file (its header still claims the full length).
+        problems = []
+        for f in completed_files:
+            if f in skipped_files:
+                continue
+            kind, header, decoded = preview_guard.classify(f)
+            register_download_outcome(kind)
+            if kind != "ok":
+                problems.append((f, kind, header, decoded))
+        if problems:
+            for f, kind, header, decoded in problems:
+                moved = preview_guard.quarantine(f)
+                tqdm.write(t.error(
+                    f"{kind}: {decoded:.0f} s of audio in a file that claims {header:.0f} s; moved to {moved}"
+                ))
+            completed_files = [f for f in completed_files if f not in {p[0] for p in problems}]
+            first = problems[0]
+            if any(kind == "preview" for _, kind, _, _ in problems):
+                streak = " (several in a row: this account probably has no working subscription for downloads)" \
+                    if PREVIEWS_DETECTED.is_set() else ""
+                raise PreviewDownloadError(f"TIDAL served a 30 s preview instead of the track{streak}")
+            raise IncompleteDownloadError(
+                f"download incomplete: only {first[3]:.0f} s of {first[2]:.0f} s arrived; it will be retried"
             )
         linked_existing = False
         try:

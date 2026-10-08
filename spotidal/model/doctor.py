@@ -16,6 +16,8 @@ from mutagen.id3 import ID3
 from tqdm import tqdm
 
 from .helpers.td_downloader import (
+    IncompleteDownloadError,
+    PREVIEWS_DETECTED,
     PreviewDownloadError,
     DownloadCancelled, TidalSessionStaleError, refresh_tidekeeper_token,
     clean_tmp, _current_rate_limit_delay,
@@ -699,8 +701,12 @@ class Doctor:
                 stale_session.set()
                 return ("cancelled", label)
             except PreviewDownloadError as error:
-                stale_session.set()  # every other download would be a preview too
-                return ("preview", label, str(error))
+                if PREVIEWS_DETECTED.is_set():     # three in a row: the account, not this track
+                    stale_session.set()
+                    return ("preview", label, str(error))
+                return ("failure", label, str(error))
+            except IncompleteDownloadError as error:
+                return ("failure", label, str(error))
             except Exception as error:
                 return ("failure", label, f"download error: {error}")
             if not result:
