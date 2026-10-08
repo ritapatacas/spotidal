@@ -3,25 +3,13 @@
 **Snapshot taken 2026-09-07.** This file records what is stale, broken, or in flight.
 Re-verify anything here before relying on it — it is the file most likely to drift.
 
-## Do not trust `README.md` as a spec
+## `README.md` was rewritten on 2026-10-08
 
-`README.md` is a user-facing pitch written when the app only synced and downloaded. It
-is materially out of date:
+The README now covers the library, doctors, Discogs/RYM, Rekordbox/Traktor, the web UI,
+the external requirements and `credentials.yml`. `AGENTS.md` and `docs/agents/` remain
+the source of truth where they differ.
 
-- It states credentials live in `~/.config/spotidal/credentials.**yaml**`. The code
-  writes **`credentials.yml`** (`Ext.YML` in `spotidal/model/helpers/type/file.py`).
-- It documents none of: the SQLite library, the file watcher, the four doctors, Discogs
-  genre enrichment, Rekordbox export, FLAC→MP3 conversion, audio normalization, or the
-  notification sound.
-- It does not mention the `spotidal doctor` CLI subcommand.
-- It does not mention the hard external dependencies (`tidal-dl-ng`/`tidekeeper`,
-  `ffmpeg`/`ffprobe`).
-- Its credits still name `tidal-media-downloader`; the project has since moved to
-  `tidal-dl-ng`.
-
-The README was deliberately left unchanged. Use `AGENTS.md` as the source of truth.
-
-## `PLANO_MELHORAMENTO_DATABASE.md` is a plan, partly implemented
+## `docs/plans/plan-database-improvement.md` is a plan, partly implemented
 
 That document (Portuguese, 356 lines) is a *design proposal*, explicitly stating it
 contains no implementation. Parts of it have since been built, so its description of
@@ -48,12 +36,11 @@ likewise partly built as `run_mp3_quality_doctor`.
 
 None of these were repaired as part of writing this documentation:
 
-- `spotidal/model/config.py` is a 0-byte file.
-- `pyproject.toml` declares dependencies nothing imports (`redis`, `mpegdash`,
-  `ratelimit`, `isodate`, `colorama`, `greenlet`, `six`, `pfzy`, `wcwidth`), while the
-  binaries the app actually shells out to are declared nowhere.
-- `spotidal/controller/playlist_controller.py` has a `__main__` block that constructs
-  `PlaylistController()` with no arguments and would fail.
+- Fixed on 2026-10-08: removed the empty `model/config.py`, removed the unused
+  dependencies (`redis`, `mpegdash`, `ratelimit`, `isodate`, `colorama`, `greenlet`,
+  `six`, `pfzy`, `wcwidth`) and the broken `__main__` in `playlist_controller.py`.
+  The binaries the app shells out to (`tidal-dl-ng`/`tidekeeper`, `ffmpeg`) are still
+  declared nowhere in `pyproject.toml`.
 - Loose files sit at the repo root that arguably should not: `.cache.db`,
   `.cache-1138870920`, `credentials.yml`, and a `download/` tree of real audio.
 
@@ -72,7 +59,7 @@ Recorded here so the history is not lost:
 
 ## Added on 2026-09-08 — the Rate Your Music harvest
 
-Fases 0–6 of `PLANO_RYM_GENEROS.md` are now implemented except the *review queue* and the
+Phases 0–6 of `docs/plans/plan-rym-genres.md` are now implemented except the *review queue* and the
 `final_genre` mapping (Fase 5 of the plan, deliberately deferred until the real RYM genre
 distribution is visible):
 
@@ -163,9 +150,26 @@ Not yet committed (see above). In rough order:
   first-time sync of a large playlist (~1400 tracks) look frozen for many minutes.
   Per-track `found:`/`not found:` logging added to `search_new_tracks_on_td()`.
 
-## No test suite
+## Sync now uses the DB (2026-10-08)
 
-There is no `tests/` directory, no `test_*.py`, no pytest configuration, and no CI
-(`.github/` does not exist). The acceptance-test lists inside
-`PLANO_MELHORAMENTO_DATABASE.md` have no corresponding code. See the verification
-section of `AGENTS.md` for what to do instead.
+`sync_playlist` (`helpers/synchronizer.py`) takes an optional `library`: tracks whose
+`tracks.tidal_id` is already known are seeded into `track_match_cache` instead of being
+matched against the TIDAL playlist (that match is O(spotify × tidal)) or searched, and
+new matches are written back with `fill_tidal_ids_by_spotify_id`. `Sync.batch()` lists
+the user's TIDAL playlists once per `ControllerMain.sync()` call instead of once per
+playlist. Still open: a sync always re-fetches the Spotify and TIDAL track lists of each
+playlist. Reordering no longer clears the whole TIDAL playlist: `sync_playlist` keeps the
+longest prefix that already matches the wanted order (`common_prefix_length`), trims the
+tail (`trim_td_playlist`) and appends the rest, so the playlist is never emptied and a
+half-finished update is completed by the next sync's append-only path. tidalapi 0.7.6
+cannot insert or move tracks, so one track inserted early still rewrites everything
+after it. Caveat: a `tidal_id` in the DB that is wrong (see the `fix_tidal_id_collisions`
+script) is now trusted by the sync.
+
+## Tests and CI
+
+`tests/` holds `unittest` tests (`test_soulseek_selection.py`,
+`test_playlist_controller.py`). `.github/workflows/ci.yml` runs `compileall` and
+`python -m unittest discover -s tests` on push/PR to `main` and `dev`. Coverage is
+thin: nothing exercises the prompt layer, `MusicLibrary` or the sync engine. Run locally
+with `poetry run python -m unittest discover -s tests`.

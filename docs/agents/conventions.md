@@ -63,6 +63,17 @@ the live Spotify playlist vs. local disk vs. the local DB), and a vague label li
 vs local`, `spotify vs local`, `disk vs db` etc. explicitly. See the "don't conflate"
 table in [workflows.md](workflows.md) section 3 for why this matters in practice.
 
+## Picking playlists
+
+Every playlist picker goes through `Controller._select_menu(playlists)` →
+`view.select_menu` → `SelectMenu` (`view/prompt.py`). Do not add another picker.
+The saved selection comes pre-checked. Keys: type to search, `tab` toggle,
+`ctrl-a` all / `ctrl-x` none / `ctrl-r` invert (these act on the playlists currently
+shown by the search), `ctrl-s` save as the default selection, `enter` pick the
+highlighted playlist while searching (and clear the search) or accept when the search
+is empty, `esc` back. All/none/invert are implemented in `SelectMenu` because
+InquirerPy's own `toggle-all-false` inverts instead of clearing.
+
 ## Adding a setting
 
 1. Add the key and its default to `DEFAULTS` in `spotidal/model/settings.py`.

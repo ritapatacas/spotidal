@@ -2,7 +2,7 @@
 
 Endpoint paths/payloads below follow slskd's publicly documented v0 API as
 of writing, but have NOT been verified against a live instance -- that is
-M0 in PLAN-SOULSEEK.md. Confirm these against `slskd`'s own Swagger UI
+M0 in docs/plans/plan-soulseek.md. Confirm these against `slskd`'s own Swagger UI
 (`<base_url>/swagger`) during implementation before relying on them, and
 keep any corrections scoped to this module -- callers only see the plain
 dicts returned below, never raw slskd response shapes.

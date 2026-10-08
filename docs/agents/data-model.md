@@ -31,7 +31,7 @@ existing database to be dropped.
 | `rym_release`, `rym_release_genre` | | Cached Rate Your Music lookups. `rym_path` (e.g. `/release/album/artist/title/`) is the stable identity. |
 | `harvest_log` | `PK (track_id, source)`, `attempts`, `outcome` | One row per (track, harvest). `source` is `'discogs'` or `'rym'`; the two harvests never share attempt counts. |
 | `final_genre`, `track_genre_style` | | The resolved genre/style assigned to a track. |
-| `soulseek_candidates` | `soulseek_candidate_id`, `track_id` → `tracks`, `username`, `remote_path`, `filename`, `extension`, `size_bytes`, `bitrate`, `duration_seconds`, `availability`, `speed_estimate`, `score`, `score_breakdown` (JSON), `rejection_reasons` (JSON), `selected`, `slskd_transfer_id`, `status`, `error` | One row per Soulseek search result considered for a track — search/selection/transfer bookkeeping for the Soulseek download backend (see `PLAN-SOULSEEK.md`). Not used by TIDAL downloads. |
+| `soulseek_candidates` | `soulseek_candidate_id`, `track_id` → `tracks`, `username`, `remote_path`, `filename`, `extension`, `size_bytes`, `bitrate`, `duration_seconds`, `availability`, `speed_estimate`, `score`, `score_breakdown` (JSON), `rejection_reasons` (JSON), `selected`, `slskd_transfer_id`, `status`, `error` | One row per Soulseek search result considered for a track — search/selection/transfer bookkeeping for the Soulseek download backend (see docs/plans/plan-soulseek.md`). Not used by TIDAL downloads. |
 
 ### Two constraints to know before you write DB code
 
@@ -66,6 +66,7 @@ This is the most common source of duplicated work. These already exist:
   complete vs Spotify" — it isn't that.
 - `audit_playlist(name)` — per-track detail, same TIDAL-mirror-vs-local basis as above.
 - `file_details_for_tidal_id(tidal_id)`
+- `tidal_ids_by_spotify_id(spotify_ids)` / `fill_tidal_ids_by_spotify_id(mapping)` — used by the sync to skip tracks already resolved to a TIDAL id; fill only writes where `tidal_id IS NULL`.
 
 **Review queue** (playlist-consistency audit; see [workflows.md](workflows.md) section 3)
 - `find_track_by_isrc(isrc)` — primary lookup; ISRC alone is unreliable across TIDAL vs

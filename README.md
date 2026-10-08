@@ -11,17 +11,44 @@ poetry install
 poetry run spotidal
 ```
 
-First run will ask for your Spotify credentials — see [credentials](#credentials).
+First run will ask for your Spotify credentials — see [Credentials](#credentials).
+Also read [Requirements](#requirements): downloads need external tools that Poetry does not install.
 
-## What
+## What it does
 
-A simple Python app that syncs your playlists and automates the downloading of TIDAL tracks
+A local, single-user, interactive terminal app (Python 3.11+).
 
-- **Search** and **select** Spotify playlists, or
-- **Load** a previously saved **playlist selection** to
-- **Sync** playlists or
-- **Download** tracks directly from TIDAL
-- Includes a **log for 404 not found tracks**
+- **Search**, **select** and save Spotify playlists
+- **Sync** them to TIDAL, with a log of tracks that were not found (`not_found.yml`)
+- **Download** tracks from TIDAL (by id, URL or playlist) through an external downloader
+- **Index** the downloaded files in a SQLite music library; a file watcher keeps it in step with the disk
+- **Doctors**: diagnostics for missing tracks, MP3 quality, playlist consistency and tmp cleanup
+- **Genre enrichment** from Discogs (unattended) and Rate Your Music (semi-assisted, in a visible Chrome window)
+- **Rekordbox**: export (XML + m3u8, per playlist selection, with automatic backup) and BPM/key import — see [docs/rekordbox-import.md](docs/rekordbox-import.md)
+- **Traktor** `.nml` export
+- **FLAC → MP3** conversion and audio normalization (ffmpeg)
+- **Local search web UI** (loopback only, `127.0.0.1:8383`): browse tracks, DJ mix suggestions (Camelot) and a `/review` page for the playlist-consistency audit
+- **Soulseek** (slskd) candidate selection logic — work in progress
+
+## Requirements
+
+Installed by `poetry install`: the Python dependencies in `pyproject.toml`.
+
+**Not** installed by Poetry:
+
+- `tidal-dl-ng` / `tidekeeper` — the actual downloader, invoked as a subprocess. Downloads fail without it.
+- `ffmpeg` and `ffprobe` — MP3 conversion, normalization and the MP3 quality doctor.
+- Google Chrome via Playwright — only for the Rate Your Music harvest: `poetry run playwright install chrome`.
+
+## Usage
+
+```bash
+poetry run spotidal                    # interactive menu
+poetry run spotidal doctor             # same as `doctor all`
+poetry run spotidal doctor playlists   # also: missing | mp3 | all
+poetry run spotidal harvest            # Discogs genre harvest
+poetry run spotidal harvest rym [selection|all|<playlist>] [--retry-unmatched] [--max-pages N]
+```
 
 ## Credentials
 
@@ -40,7 +67,7 @@ Obtained automatically — just open the link shown in your browser and accept t
 
 ### Credentials file
 
-Stored in `~/.config/spotidal/credentials.yaml`:
+Stored in `~/.config/spotidal/credentials.yml` (never commit it):
 
 ```yaml
 spotify:
@@ -58,18 +85,22 @@ tidal:
   token_type: Bearer
 ```
 
-## To-do
+## Where state lives
 
-- [ ] Simplify setup and ensure all critical files are ready
-- [ ] Improve search functionality for missing tracks
-- [ ] Optimize the sync process for TIDAL tracks
-- [ ] Make TIDAL tracks persist across syncs
-- [ ] Fully integrate TIDAL playlist track downloads
+User state is under `~/.config/spotidal/`: `settings.json`, `playlists.json`, `selection.json`,
+`not_found.yml`, `credentials.yml`, `logs/` and `rym-profile/`.
+The SQLite database and audio files live under your configured `downloadPath` (default `~/Spotidal`).
+
+## Docs
+
+- [AGENTS.md](AGENTS.md) — orientation for contributors and AI agents
+- [docs/agents/](docs/agents/) — architecture, data model, workflows, conventions, status
+- [docs/rekordbox-import.md](docs/rekordbox-import.md)
 
 ## Credits
 
 This project began as a fork of [spotify_to_tidal](https://github.com/spotify2tidal), combined with the [python-tidal](https://github.com/tamland/python-tidal) algorithm.
-It was built for personal use and learning purposes. There is an automation feature that uses [tidal-media-downloader](https://github.com/yaronzz/Tidal-Media-Downloader).
+It was built for personal use and learning purposes. Downloads are done with `tidal-dl-ng` / `tidekeeper`.
 Thanks to everyone involved!
 
 _Does this project solve a major problem?_

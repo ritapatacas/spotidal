@@ -51,7 +51,7 @@ class SelectionConfig:
     min_size_mb: float = 1
     max_size_mb: float = 150
     duration_tolerance_seconds: int = 8
-    # "reject" | "allow" | "manual_review" -- see PLAN-SOULSEEK.md section 6.
+    # "reject" | "allow" | "manual_review" -- see docs/plans/plan-soulseek.md section 6.
     unknown_metadata_policy: str = "manual_review"
     minimum_score: float = 70
 
@@ -66,7 +66,7 @@ class Evaluation:
     needs_review: bool = False
 
 
-# Starting-default weights from PLAN-SOULSEEK.md section 6; configurable
+# Starting-default weights from docs/plans/plan-soulseek.md section 6; configurable
 # later, not a universal quality metric.
 WEIGHTS = {
     "artist_title": 30,
@@ -233,7 +233,7 @@ def select_automatic(evaluations, config):
 
     Only ever considers the single best-ranked candidate -- falling back to
     the next one on a later transfer failure is a separate, explicit retry
-    step (see PLAN-SOULSEEK.md section 17), not silent substitution here.
+    step (see docs/plans/plan-soulseek.md section 17), not silent substitution here.
     """
     accepted = [e for e in evaluations if not e.rejected]
     if not accepted:

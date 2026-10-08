@@ -81,7 +81,6 @@ The SQLite database and the audio files live under the user's configured
 
 - `spotidal/web/` — contains only stale `__pycache__`; the sources were never
   committed. Treat as deleted; do not "restore" it from the `.pyc` files.
-- `spotidal/model/config.py` — empty file, dead.
 - `spotidal/Volumes/` — stray test fixtures that leaked into the package.
 - `download/`, `dist/`, `.venv/`, `.cache*` — build/runtime junk.
 - `credentials.yml`, `~/.config/spotidal/credentials.yml` — real secrets. Never read,
@@ -89,7 +88,7 @@ The SQLite database and the audio files live under the user's configured
 
 ## Verifying changes
 
-**There are no tests, no CI, and no linter or formatter configured.** Do not claim a
+**Test coverage is thin (`tests/`, run by CI), and no linter or formatter is configured.** Do not claim a
 change is verified because it imports. To check your work:
 
 ```bash
