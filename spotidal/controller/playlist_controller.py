@@ -31,7 +31,3 @@ class PlaylistController:
         playlists = set(self.names())
         remaining_playlists = playlists - self._model.current_selection 
         return list(remaining_playlists)
-
-        
-if __name__ == "__main__":
-    controller = PlaylistController()

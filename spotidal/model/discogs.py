@@ -514,10 +514,10 @@ class DiscogsTaxonomyFiller:
                 seen.add(label)
                 options.append(Choice(value=("release", candidate), name=label))
             if any(o.value[1].get("current") for o in options):
-                options.append(Choice(value=("keep", None), name="manter a actual"))
-            options.append(Choice(value=("search", None), name="nova pesquisa..."))
-            options.append(Choice(value=("manual", None), name="classificação manual (1 genero + estilos opcionais)"))
-            options.append(Choice(value=("skip", None), name="skip (reaparece na proxima revisao)"))
+                options.append(Choice(value=("keep", None), name="keep current"))
+            options.append(Choice(value=("search", None), name="new search..."))
+            options.append(Choice(value=("manual", None), name="manual classification (1 genre + optional styles)"))
+            options.append(Choice(value=("skip", None), name="skip (reappears in the next review)"))
             message = f"discogs release for '{title} - {artist}'"
             if manual_tags:
                 message += f" [manual: {', '.join(manual_tags)}]"
@@ -547,7 +547,7 @@ class DiscogsTaxonomyFiller:
                     try:
                         query = inquirer_prompt([{
                             "type": "input", "name": "query",
-                            "message": "pesquisar por titulo do album/single (ctrl-c volta):",
+                            "message": "search by album/single title (ctrl-c to go back):",
                         }]).get("query", "").strip()
                     except KeyboardInterrupt:
                         continue

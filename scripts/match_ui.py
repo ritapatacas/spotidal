@@ -56,7 +56,7 @@ PAGE = """<!doctype html>
 <body>
 <div id="left">
   <div id="status">a carregar...</div>
-  <table id="rows"><thead><tr><th></th><th>playlist</th><th>artista</th><th>titulo</th><th>album</th><th>duração</th></tr></thead><tbody></tbody></table>
+  <table id="rows"><thead><tr><th></th><th>playlist</th><th>artist</th><th>title</th><th>album</th><th>duration</th></tr></thead><tbody></tbody></table>
 </div>
 <div id="right"><p class="muted">clica numa linha para pesquisar no TIDAL</p></div>
 

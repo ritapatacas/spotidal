@@ -749,7 +749,7 @@ class GenreFiller:
                         f"{candidate['title']} ({candidate['year'] or '?'})"
                         + (f" • {taxonomy}" if taxonomy else "") + va_flag
                     )))
-                options.append(Choice(value="__search__", name="nova pesquisa..."))
+                options.append(Choice(value="__search__", name="new search..."))
                 options.append(Choice(value=None, name="skip this track"))
                 chosen = inquirer_prompt([{
                     "type": "list", "name": "choice",
