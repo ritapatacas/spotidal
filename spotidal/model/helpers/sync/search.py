@@ -43,6 +43,16 @@ def original_album_duration_matches(choice):
     return diff is not None and diff <= ORIGINAL_ALBUM_MAX_DURATION_DIFF_S
 
 
+# Spotify ids whose TIDAL search failed with an error (not "not found") in the last
+# search_new_tracks_on_td call: they are not cached as misses and not marked
+# "not on tidal", so the next run simply tries them again.
+SEARCH_ERROR_IDS = set()
+_SEARCH_FAILED = object()
+# if more than this share of a batch errors, something systemic is wrong (session, outage)
+MAX_SEARCH_ERROR_SHARE = 0.25
+MIN_SEARCH_ERRORS_TO_FAIL = 5
+
+
 def pop_original_album_choices():
     """Tracks where the Spotify-reported album differs from the track's
     genuine original studio album (per MusicBrainz), and TIDAL has both as
@@ -208,6 +218,7 @@ async def search_new_tracks_on_td(
             # leak new_items from the 'bucket'
             [semaphore.release() for i in range(new_items)]
 
+    SEARCH_ERROR_IDS.clear()
     # Extract the new tracks that do not already exist in the old tidal tracklist
     tracks_to_search = _cache.get_new_sp_tracks(sp_tracks)
     if not tracks_to_search:
@@ -220,11 +231,21 @@ async def search_new_tracks_on_td(
         )
     )
     async def _search_and_log(sp_track):
-        result = await _req.repeat_on_request_error(
-            td_search, sp_track, semaphore, td_session, playlist_name
-        )
         name = sp_track.get("name")
         track_artist = ", ".join(a["name"] for a in sp_track.get("artists", []))
+        try:
+            result = await _req.repeat_on_request_error(
+                td_search, sp_track, semaphore, td_session, playlist_name
+            )
+        except Exception as error:
+            # one track's request giving up (a TIDAL 500 on its album, say) must not
+            # throw away the results of every other track in the batch
+            atqdm.write(t.warning(
+                f"  search failed, will try again next run: {name} — {track_artist} "
+                f"({type(error).__name__})"
+            ))
+            SEARCH_ERROR_IDS.add(sp_track["id"])
+            return _SEARCH_FAILED
         if result:
             found_artist = result.artist.name if result.artist else ""
             atqdm.write(t.log_grey(f"  found: {name} — {track_artist} -> {result.name} — {found_artist}"))
@@ -234,16 +255,20 @@ async def search_new_tracks_on_td(
 
     semaphore = asyncio.Semaphore(config.get("max_concurrency", 10))
     rate_limiter_task = asyncio.create_task(_run_rate_limiter(semaphore))
-    search_results = await atqdm.gather(
-        *[_search_and_log(sp_track) for sp_track in tracks_to_search],
-        desc=t.busy(task_description),
-    )
-    rate_limiter_task.cancel()
+    try:
+        search_results = await atqdm.gather(
+            *[_search_and_log(sp_track) for sp_track in tracks_to_search],
+            desc=t.busy(task_description),
+        )
+    finally:
+        rate_limiter_task.cancel()
 
     # todo song404 is for future use with track id to repeat search
     songs404 = []
         
     for idx, sp_track in enumerate(tracks_to_search):
+        if search_results[idx] is _SEARCH_FAILED:
+            continue
         if search_results[idx]:
             track_match_cache.insert((sp_track["id"], search_results[idx].id))
         else:
@@ -264,6 +289,13 @@ async def search_new_tracks_on_td(
 
     if songs404.__len__() > 0:
         Files.NOT_FOUND.save(songs404, playlist_name)
+
+    failed = len(SEARCH_ERROR_IDS)
+    if failed >= MIN_SEARCH_ERRORS_TO_FAIL and failed > MAX_SEARCH_ERROR_SHARE * len(tracks_to_search):
+        # the results that did arrive are already cached; only the playlist is reported as failed
+        raise RuntimeError(
+            f"{failed} of {len(tracks_to_search)} TIDAL searches failed in '{playlist_name}'"
+        )
 
 def pick_td_playlist_for_sp_playlist(
     sp_playlist, td_playlists: Mapping[str, tidalapi.Playlist]

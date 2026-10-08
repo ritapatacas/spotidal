@@ -16,7 +16,7 @@ from .tidalapi import (
 from ...view.text import Text as t
 
 from .sync.match import match as _match
-from .sync.search import search_new_tracks_on_td
+from .sync.search import SEARCH_ERROR_IDS, search_new_tracks_on_td
 from .sync.cache import (
     populate_track_match_cache,
     populate_track_match_cache_with_known_ids,
@@ -71,6 +71,7 @@ async def sync_playlist(
         library.mark_tidal_not_found([
             sp_track["id"] for sp_track in sp_tracks
             if sp_track["id"] and track_match_cache.get(sp_track["id"]) is None
+            and sp_track["id"] not in SEARCH_ERROR_IDS   # an error is not a "not on tidal"
         ])
 
     # update the tidal playlist if there are changes
