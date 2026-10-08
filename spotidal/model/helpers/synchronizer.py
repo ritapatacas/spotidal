@@ -67,6 +67,11 @@ async def sync_playlist(
             for sp_track in sp_tracks
             if sp_track["id"] and track_match_cache.get(sp_track["id"]) is not None
         })
+        # searched (now or within the retry window) and still unresolved
+        library.mark_tidal_not_found([
+            sp_track["id"] for sp_track in sp_tracks
+            if sp_track["id"] and track_match_cache.get(sp_track["id"]) is None
+        ])
 
     # update the tidal playlist if there are changes
     old_td_track_ids = [t.id for t in old_td_tracks]

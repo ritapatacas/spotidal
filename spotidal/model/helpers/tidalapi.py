@@ -95,8 +95,13 @@ def swap_track_in_playlist(playlist: tidalapi.UserPlaylist, old_track_id: int, n
     with the Spotify-side track — position isn't preserved (the
     replacement lands at the end), which is an acceptable tradeoff for
     something that should be rare."""
-    tracks = playlist.tracks()
+    # every page: playlist.tracks() alone returns only the first one, so on a
+    # long playlist the old track was never found and both versions stayed
+    tracks = asyncio.run(
+        get_all_playlist_tracks(playlist, show_log=False, show_progress=False)
+    )
     indices = [i for i, track in enumerate(tracks) if track.id == old_track_id]
+    playlist._reparse()  # fresh etag for the delete
     if indices:
         _remove_indices_from_playlist(playlist, indices)
     add_multiple_tracks_to_playlist(playlist, [new_track_id])
