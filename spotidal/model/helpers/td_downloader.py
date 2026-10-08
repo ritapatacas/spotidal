@@ -227,6 +227,13 @@ def default_Settings():
     check_and_install_tidekeeper()
 
 
+def _find_partials(root):
+    found = []
+    for directory, directories, filenames in os.walk(root):
+        found.extend(Path(directory) / name for name in directories + filenames if name.endswith(".part.parts"))
+    return found
+
+
 def _remove_partial_files(download_path):
     if not download_path:
         return 0
@@ -235,7 +242,7 @@ def _remove_partial_files(download_path):
         return 0
     removed_parts = 0
     for _ in range(5):
-        partials = list(root.rglob("*.part.parts"))
+        partials = _find_partials(root)
         if not partials:
             return removed_parts
         for partial in partials:
@@ -296,50 +303,61 @@ def _safe_remove_partial_files(download_path):
     return _remove_partial_files(download_path) if solo else 0
 
 
-def _flac_files(download_path):
+def _scan_audio(download_path):
+    """One walk of the download folder -> (flac files, stray convertible audio files).
+
+    Done twice per downloaded track (before and after), so it must be cheap: the library
+    is tens of thousands of files on an external disk, and the old code walked it ~14 times
+    per track (one rglob for flac plus one per convertible extension, before and after),
+    which took about a minute of the ~70 s a track spent in the app."""
     root = Path(download_path)
     if not root.is_dir():
-        return set()
-    return {
-        file_path
-        for file_path in root.rglob("*.flac")
-        if not file_path.name.startswith("._")
-        and ".tmp." not in file_path.name
-        and ".part" not in file_path.name
-    }
+        return set(), set()
+    convertible = tuple(CONVERTIBLE_EXTENSIONS)
+    flac_files, stray_files = set(), set()
+    for directory, directories, filenames in os.walk(root):
+        directories[:] = [d for d in directories if d != BACKUP_DIR_NAME]
+        for name in filenames:
+            if name.startswith("._") or ".tmp." in name:
+                continue
+            if name.endswith(".flac"):
+                if ".part" not in name:
+                    flac_files.add(Path(directory) / name)
+            elif name.endswith(convertible):
+                stray_files.add(Path(directory) / name)
+    return flac_files, stray_files
+
+
+def _flac_files(download_path):
+    return _scan_audio(download_path)[0]
 
 
 def _stray_audio_files(download_path):
-    root = Path(download_path)
-    if not root.is_dir():
-        return set()
-    return {
-        file_path
-        for extension in CONVERTIBLE_EXTENSIONS
-        for file_path in root.rglob(f"*{extension}")
-        if not file_path.name.startswith("._")
-        and ".tmp." not in file_path.name
-        and BACKUP_DIR_NAME not in file_path.relative_to(root).parts
-    }
+    return _scan_audio(download_path)[1]
 
 
-def _convert_stray_audio_files(download_path, previous_stray_files):
+def _convert_stray_audio_files(download_path, previous_stray_files, current_stray_files=None):
     # TIDAL sometimes serves a non-FLAC fallback (e.g. m4a) when the
     # requested quality isn't available lossless; normalize it in place so
     # the flac directory only ever holds .flac files. Scoped to files that
     # appeared during this download, so it never touches unrelated
     # pre-existing stray files elsewhere in the library.
     root = Path(download_path)
-    new_stray_files = _stray_audio_files(download_path) - previous_stray_files
+    if current_stray_files is None:
+        current_stray_files = _stray_audio_files(download_path)
+    new_stray_files = current_stray_files - previous_stray_files
+    converted = 0
     for file_path in new_stray_files:
         output_file = file_path.with_suffix(".flac")
         if output_file.exists():
             continue
         if convert_to_flac(file_path, output_file):
             archive_original(file_path, root)
+            converted += 1
             tqdm.write("\n" + t.log_grey(
                 f"converted {file_path.name} -> {output_file.name}"
             ))
+    return converted
 
 
 def _tidal_track_id(url):
@@ -382,9 +400,10 @@ def _title_matches_file(title, file_path):
     return bool(normalized_title) and normalized_title in _normalize_match_text(stem)
 
 
-def _report_downloads(output, download_path, previous_files):
+def _report_downloads(output, download_path, previous_files, current_files=None):
     global ACCESS_TOKEN_LOGGED
-    current_files = _flac_files(download_path)
+    if current_files is None:
+        current_files = _flac_files(download_path)
     # Titles reported by tidekeeper can diverge from the sanitized filename it
     # writes to disk (quotes, colons, etc. get stripped), which breaks substring
     # matching below. When exactly one new file shows up for a genuinely
@@ -771,8 +790,7 @@ def download_url(
     effective_download_path = environment.get("TIDEKEEPER_DOWNLOAD_PATH")
     if effective_download_path:
         command[1:1] = ["-o", effective_download_path]
-    previous_files = _flac_files(effective_download_path)
-    previous_stray_files = _stray_audio_files(effective_download_path)
+    previous_files, previous_stray_files = _scan_audio(effective_download_path)
 
     _enter_download()
     try:
@@ -807,9 +825,11 @@ def download_url(
             ))
         if cleanup_partials:
             _safe_remove_partial_files(effective_download_path)
-        _convert_stray_audio_files(effective_download_path, previous_stray_files)
+        current_files, current_stray_files = _scan_audio(effective_download_path)
+        if _convert_stray_audio_files(effective_download_path, previous_stray_files, current_stray_files):
+            current_files = _flac_files(effective_download_path)   # the conversions added flac files
         completed_files, reported_titles, skipped_titles, skipped_files = _report_downloads(
-            output, effective_download_path, previous_files
+            output, effective_download_path, previous_files, current_files
         )
         if (reported_titles or skipped_titles) and not completed_files:
             tqdm.write("\n" + t.warning(
