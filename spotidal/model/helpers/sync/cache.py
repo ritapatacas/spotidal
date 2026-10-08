@@ -75,6 +75,22 @@ def populate_track_match_cache_with_known_ids(
             track_match_cache.insert((spotify_id, tidal_id))
 
 
+def extend_known_with_isrc(sp_tracks, known_ids, ids_by_isrc):
+    """known_ids: {spotify_id: tidal_id} already known. For the Spotify tracks still
+    without one, add what `ids_by_isrc` ({isrc: tidal_id}) says. Returns (known, count)."""
+    known = dict(known_ids)
+    added = 0
+    for sp_track in sp_tracks:
+        spotify_id = sp_track.get("id")
+        if not spotify_id or spotify_id in known:
+            continue
+        isrc = (sp_track.get("external_ids") or {}).get("isrc")
+        if isrc and isrc in ids_by_isrc:
+            known[spotify_id] = ids_by_isrc[isrc]
+            added += 1
+    return known, added
+
+
 def get_new_sp_tracks(
     sp_tracks: Sequence[t_spotify.SpotifyTrack],
 ) -> List[t_spotify.SpotifyTrack]:

@@ -731,6 +731,51 @@ class MusicLibrary:
                 (spotify_id, _now(), track_id),
             )
 
+    def tidal_ids_by_isrc(self, isrcs):
+        """{isrc: tidal_id} for ISRCs the library already resolved on TIDAL. The same
+        recording can sit on TIDAL under several ids (album, compilation), so an ISRC
+        is answered only when that is unambiguous: one id, or exactly one that has a
+        file on disk. Anything else is left out, i.e. it will be searched."""
+        isrcs = [i for i in dict.fromkeys(isrcs) if i]
+        found = {}
+        with self._connect() as connection:
+            for start in range(0, len(isrcs), 500):
+                chunk = isrcs[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"SELECT t.isrc, t.tidal_id, EXISTS (SELECT 1 FROM files f WHERE f.track_id = t.track_id "
+                    f"AND f.missing_at IS NULL) FROM tracks t "
+                    f"WHERE t.tidal_id IS NOT NULL AND t.isrc IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                grouped = {}
+                for isrc, tidal_id, has_file in rows:
+                    entry = grouped.setdefault(isrc, {})
+                    entry[tidal_id] = entry.get(tidal_id, False) or bool(has_file)
+                for isrc, ids in grouped.items():
+                    if len(ids) == 1:
+                        found[isrc] = next(iter(ids))
+                    else:
+                        with_file = [i for i, has in ids.items() if has]
+                        if len(with_file) == 1:
+                            found[isrc] = with_file[0]
+        return found
+
+    def fill_tidal_ids_by_isrc(self, mapping):
+        """{isrc: tidal_id}: set the tidal_id of every track with that ISRC that has none.
+        Never overwrites an existing id. Returns how many tracks were filled."""
+        now = _now()
+        filled = 0
+        with self._connect() as connection:
+            for isrc, tidal_id in mapping.items():
+                cursor = connection.execute(
+                    "UPDATE tracks SET tidal_id = ?, tidal_not_found_at = NULL, updated_at = ? "
+                    "WHERE isrc = ? AND tidal_id IS NULL",
+                    (str(tidal_id), now, isrc),
+                )
+                filled += cursor.rowcount
+        return filled
+
     def fill_tidal_ids_by_spotify_id(self, mapping):
         """Record sync results ({spotify_id: tidal_id}); never overwrites an
         existing tidal_id."""

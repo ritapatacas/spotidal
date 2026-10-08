@@ -20,6 +20,7 @@ from .sync.search import SEARCH_ERROR_IDS, search_new_tracks_on_td
 from .sync.cache import (
     populate_track_match_cache,
     populate_track_match_cache_with_known_ids,
+    extend_known_with_isrc,
     get_tracks_for_new_td_playlist
 )
 from .sync.request_utils import repeat_on_request_error
@@ -55,6 +56,17 @@ async def sync_playlist(
         library.tidal_ids_by_spotify_id([sp_track["id"] for sp_track in sp_tracks])
         if library is not None else {}
     )
+    if library is not None:
+        # the same recording, resolved on TIDAL for another row of the db: no search needed
+        unresolved_isrcs = [
+            (sp_track.get("external_ids") or {}).get("isrc")
+            for sp_track in sp_tracks if sp_track["id"] and sp_track["id"] not in known
+        ]
+        known, by_isrc = extend_known_with_isrc(
+            sp_tracks, known, library.tidal_ids_by_isrc(unresolved_isrcs)
+        )
+        if by_isrc:
+            print(t.log(f"{by_isrc} track(s) resolved by ISRC from the library, not searched"))
     populate_track_match_cache_with_known_ids(sp_tracks, old_td_tracks, known)
     await search_new_tracks_on_td(
         td_session, sp_tracks, sp_playlist["name"], config
