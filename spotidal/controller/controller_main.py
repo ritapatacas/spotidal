@@ -172,7 +172,10 @@ class ControllerMain:
                         f"skipping '{str(p)}': no matching spotify playlist id"
                     ))
 
-    def resolve_original_album_choices(self):
+    def resolve_original_album_choices(self, auto=False):
+        """`auto`: no menus; switch to the original album only where the
+        duration matches (the rule the menu offers as "only when the duration
+        matches"), keep the Spotify version everywhere else."""
         from ..model.helpers.sync.search import (
             original_album_duration_matches,
             pop_original_album_choices,
@@ -186,7 +189,10 @@ class ControllerMain:
         if not choices:
             return
 
-        action = view.original_album_menu(len(choices))
+        if auto:
+            action = OriginalAlbumMenu.USE_ORIGINAL_IF_SAME_LENGTH
+        else:
+            action = view.original_album_menu(len(choices))
         if action is None or action == OriginalAlbumMenu.USE_SPOTIFY:
             return  # spotify is already what got used during search
 
@@ -221,6 +227,12 @@ class ControllerMain:
             try:
                 swap_track_in_playlist(playlist, choice["spotify_track"].id, choice["original_track"].id)
                 swapped += 1
+                # remember the choice, or the next sync would match the
+                # spotify version again
+                if self._library:
+                    self._library.set_tidal_id_by_spotify_id(
+                        choice["sp_track"]["id"], choice["original_track"].id
+                    )
             except Exception as error:
                 print(t.warning(f"could not update playlist '{choice['playlist_name']}': {error}"))
         print(t.log(f"switched {swapped}/{len(use_original)} track(s) to their original album version"))
@@ -436,6 +448,7 @@ class ControllerMain:
     NOT_DOWNLOADED_CSV = Path("~/.config/spotidal/logs/not_downloaded.csv").expanduser()
     NOT_DOWNLOADED_FIELDS = [
         "playlist", "title", "artist", "album", "isrc", "spotify_id", "tidal_id",
+        "tidal_status",
     ]
 
     def sync_playlists_from_spotify(self, names):
@@ -450,6 +463,7 @@ class ControllerMain:
             print(t.error("local database is unavailable"))
             return []
         sp_session = self.model.sessions["sp"]
+        self.last_playlist_diffs = {}
         synced_names = []
 
         def _clean(text):
@@ -474,6 +488,7 @@ class ControllerMain:
                 get_tracks_from_sp_playlist(sp_session, {"id": sp_id, "name": name})
             )
             track_ids = []
+            added_at = {}
             added_new = 0
             for track in tqdm(
                 tracks, desc=t.busy(f"syncing '{name}' from spotify"), unit="track"
@@ -510,11 +525,14 @@ class ControllerMain:
                     )
                     added_new += 1
                 track_ids.append(track_id)
+                if track.get("added_at"):
+                    added_at[track_id] = track["added_at"]
 
             playlist_id = self._library.upsert_playlist(
                 name, spotify_playlist_id=sp_id, total_tracks=len(track_ids)
             )
-            diff = self._library.replace_playlist_tracks(playlist_id, track_ids)
+            diff = self._library.replace_playlist_tracks(playlist_id, track_ids, added_at=added_at)
+            self.last_playlist_diffs[name] = diff
             synced_names.append(name)
             print(t.log(
                 f"'{name}': {len(track_ids)} track(s) from spotify "
@@ -522,6 +540,115 @@ class ControllerMain:
                 f"{diff['removed']} removed from membership)"
             ))
         return synced_names
+
+    def previews_detected(self):
+        """True once a download turned out to be a ~30 s preview (an account
+        without a working subscription)."""
+        from ..model.helpers.td_downloader import PREVIEWS_DETECTED
+
+        return PREVIEWS_DETECTED.is_set()
+
+    def tidal_playlist_sizes(self):
+        """{name: number of tracks} of the playlists in the TIDAL account in use."""
+        playlists = self._sync._td_playlists()
+        return {name: getattr(playlist, "num_tracks", None) for name, playlist in playlists.items()}
+
+    def expected_tidal_counts(self, names):
+        if not self._library:
+            return {}
+        return self._library.expected_tidal_counts(names)
+
+    def tidal_batch(self):
+        return self._sync.batch()
+
+    def reset_tidal_playlist_cache(self):
+        self._sync.invalidate_playlists()
+
+    def unresolved_tidal_by_playlist(self, names):
+        """{playlist: [spotify ids]} still without a tidal id, from the db."""
+        if not self._library:
+            return {}
+        return self._library.unresolved_spotify_ids_by_playlist(names)
+
+    def forget_tidal_failures(self, spotify_ids):
+        """Make the TIDAL search try these tracks again (drops the cached
+        "not found", which otherwise blocks a retry for about a week)."""
+        from ..model.helpers.cache import failure_cache
+
+        for spotify_id in spotify_ids:
+            failure_cache.remove_match_failure(spotify_id)
+
+    def missing_file_entries(self, names):
+        """Tracks of these playlists the db knows a tidal id for but has no local
+        file for, in the shape the missing-tracks downloader takes."""
+        if not self._library:
+            return {}
+        entries = {}
+        for playlist, _track_id, title, artist, _album, _isrc, _sp, tidal_id, _status in (
+            self._library.missing_downloads_for_playlists(names)
+        ):
+            if not tidal_id:
+                continue
+            entry = entries.setdefault(str(tidal_id), {
+                "track": None,
+                "label": f"{artist} — {title}",
+                "name": title or "",
+                "artist_name": artist or "",
+                "playlists": [],
+            })
+            if playlist not in entry["playlists"]:
+                entry["playlists"].append(playlist)
+        return entries
+
+    def tidal_only_playlist_names(self):
+        """TIDAL playlists in the account in use that the db does not know (not
+        yours on Spotify, or never synced from it), sorted."""
+        known = set(self._library.playlist_names()) if self._library else set()
+        return sorted((n for n in self._sync._td_playlists() if n not in known), key=str.casefold)
+
+    def tidal_playlist_entries(self, names):
+        """What these TIDAL playlists hold that is not on disk, straight from the
+        TIDAL playlist (no Spotify involved). Also records each playlist and its
+        local tracks in the db."""
+        from ..model.doctor import DoctorReport
+
+        report = DoctorReport("nightly tidal playlists")
+        return self._doctor._analyze_missing_tracks(
+            report, self._sync._td_playlists(), self._library, names
+        )
+
+    def filter_still_missing(self, entries):
+        """Drop the entries that have meanwhile been downloaded."""
+        if not entries or not self._library:
+            return dict(entries)
+        have = self._library.available_tidal_ids(list(entries))
+        return {k: v for k, v in entries.items() if str(k) not in have}
+
+    def lost_file_entries(self, since):
+        """Tracks that lost their file on/after `since` (any playlist or none),
+        in the shape the missing-tracks downloader takes."""
+        if not self._library:
+            return {}
+        return {
+            str(tidal_id): {
+                "track": None,
+                "label": f"{artist} — {title}",
+                "name": title or "",
+                "artist_name": artist or "",
+                "playlists": ["restore"],
+            }
+            for tidal_id, title, artist in self._library.tracks_that_lost_their_file_since(since)
+        }
+
+    def download_missing_entries(self, entries):
+        """Download the given {tidal_id: entry} without asking anything."""
+        from ..model.doctor import DoctorReport
+
+        report = DoctorReport("nightly download")
+        self._doctor._download_missing_tracks(
+            report, self.model.sessions["td"], self._library, entries, confirm=False
+        )
+        return report
 
     def list_not_downloaded(self, names, write_csv=True):
         if not self._library:
@@ -532,9 +659,12 @@ class ControllerMain:
             {
                 "playlist": playlist_name, "title": title, "artist": artist,
                 "album": album, "isrc": isrc, "spotify_id": spotify_id,
-                "tidal_id": tidal_id,
+                "tidal_id": tidal_id, "tidal_status": tidal_status,
             }
-            for playlist_name, _track_id, title, artist, album, isrc, spotify_id, tidal_id in rows
+            for (
+                playlist_name, _track_id, title, artist, album, isrc,
+                spotify_id, tidal_id, tidal_status,
+            ) in rows
         ]
         if write_csv:
             self.NOT_DOWNLOADED_CSV.parent.mkdir(parents=True, exist_ok=True)
@@ -542,8 +672,21 @@ class ControllerMain:
                 writer = csv.DictWriter(handle, fieldnames=self.NOT_DOWNLOADED_FIELDS)
                 writer.writeheader()
                 writer.writerows(result)
+        by_status = {}
+        for row in result:
+            by_status[row["tidal_status"]] = by_status.get(row["tidal_status"], 0) + 1
+        breakdown = ", ".join(
+            f"{by_status[status]} {label}"
+            for status, label in (
+                ("found", "downloadable from tidal"),
+                ("not_found", "not on tidal"),
+                ("unsearched", "not searched on tidal yet"),
+            )
+            if by_status.get(status)
+        )
         print(t.log(
             f"{len(result)} track(s) not downloaded across {len(names)} playlist(s)"
+            + (f" ({breakdown})" if breakdown else "")
             + (f" — see {self.NOT_DOWNLOADED_CSV}" if write_csv and result else "")
         ))
         return result

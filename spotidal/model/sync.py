@@ -13,17 +13,26 @@ class Sync:
         # lazy: the library may be (re)opened after this object is built
         self._library_getter = library_getter
         self._td_playlists_batch = None
+        self._td_playlists_loaded = False
 
     @contextmanager
     def batch(self):
         """List the user's TIDAL playlists once for every sync inside the
-        block, instead of once per playlist."""
+        block, instead of once per playlist. Re-entrant: an inner batch joins
+        the outer one."""
+        if self._td_playlists_batch is not None:
+            yield
+            return
         self._td_playlists_batch = {}
         self._td_playlists_loaded = False
         try:
             yield
         finally:
             self._td_playlists_batch = None
+
+    def invalidate_playlists(self):
+        """Drop the cached listing (playlist objects go stale after a failed sync)."""
+        self._td_playlists_loaded = False
 
     def _td_playlists(self):
         if self._td_playlists_batch is None:

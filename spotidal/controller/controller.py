@@ -744,7 +744,29 @@ def main():
         except KeyboardInterrupt:
             print(t.log("interrupted; progress is saved, relaunch to resume"))
             sys.exit(130)
+    if args and args[0] == "accounts":
+        from .accounts import run_accounts_cli
+
+        sys.exit(run_accounts_cli())
+    if args and args[0] == "tidekeeper-login":
+        # only the downloader's login; the app's own TIDAL session is not touched
+        from ..model.helpers.td_downloader import login_tidekeeper, tidekeeper_user_id
+
+        print(t.log(f"tidekeeper is currently logged in as TIDAL user {tidekeeper_user_id()}"))
+        credentials = login_tidekeeper()
+        print(t.log(f"tidekeeper is now logged in as TIDAL user {credentials.get('user_id')}"))
+        print(t.log("check that this is the account you meant: spotidal accounts"))
+        sys.exit(0)
     controller = Controller()
+    if args and args[0] == "nightly":
+        from .nightly import run_nightly_cli
+
+        try:
+            code = run_nightly_cli(controller, args[1:])
+        except KeyboardInterrupt:
+            code = 130
+        controller.app.stop_library_monitoring()
+        sys.exit(code)
     if args and args[0] == "doctor":
         scope = args[1] if len(args) > 1 else "all"
         try:
