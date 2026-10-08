@@ -661,6 +661,47 @@ class MusicLibrary:
                 (str(tidal_id), _now(), track_id),
             )
 
+    def tidal_ids_by_spotify_id(self, spotify_ids):
+        """{spotify_id: tidal_id} for every given Spotify id the library already
+        resolved to a TIDAL track. Ids without a tidal_id are simply absent."""
+        spotify_ids = [s for s in spotify_ids if s]
+        result = {}
+        with self._connect() as connection:
+            # stay under SQLite's bound-variable limit on very large playlists
+            for start in range(0, len(spotify_ids), 500):
+                chunk = spotify_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"SELECT spotify_id, tidal_id FROM tracks "
+                    f"WHERE tidal_id IS NOT NULL AND spotify_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                result.update({spotify_id: tidal_id for spotify_id, tidal_id in rows})
+        return result
+
+    def set_spotify_id_if_missing(self, track_id, spotify_id):
+        """Link a Spotify id to a track row found by ISRC/title, so the sync can
+        reuse the tidal_id that row already carries. Keeps an existing id."""
+        if not spotify_id:
+            return
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE tracks SET spotify_id=?, updated_at=? "
+                "WHERE track_id=? AND spotify_id IS NULL",
+                (spotify_id, _now(), track_id),
+            )
+
+    def fill_tidal_ids_by_spotify_id(self, mapping):
+        """Record sync results ({spotify_id: tidal_id}); never overwrites an
+        existing tidal_id."""
+        now = _now()
+        with self._connect() as connection:
+            connection.executemany(
+                "UPDATE tracks SET tidal_id=?, updated_at=? "
+                "WHERE spotify_id=? AND tidal_id IS NULL",
+                [(str(tidal_id), now, spotify_id) for spotify_id, tidal_id in mapping.items()],
+            )
+
     def find_track_by_isrc(self, isrc):
         if not isrc:
             return None

@@ -39,6 +39,42 @@ def populate_track_match_cache(
         _populate_one_track_from_sp(track)
 
 
+def populate_track_match_cache_with_known_ids(
+    sp_tracks: Sequence[t_spotify.SpotifyTrack],
+    td_tracks: Sequence[tidalapi.Track],
+    known_ids: dict,
+):
+    """Like `populate_track_match_cache`, but takes {spotify_id: tidal_id} pairs
+    the library already knows (tracks.tidal_id).
+
+    Pairs whose tidal track is already in the tidal playlist are accepted without
+    comparing anything. Only the leftovers are matched against each other, so what
+    is already on tidal still wins over the library when they disagree (the library
+    may hold a different version of the song); the library only fills the gaps.
+    """
+    known = {}
+    for spotify_id, tidal_id in known_ids.items():
+        try:
+            known[spotify_id] = int(tidal_id)
+        except (TypeError, ValueError):
+            continue
+
+    on_tidal = {td_track.id for td_track in td_tracks}
+    explained = {sid for sid, tid in known.items() if tid in on_tidal}
+    for spotify_id in explained:
+        track_match_cache.insert((spotify_id, known[spotify_id]))
+
+    explained_tidal = {known[sid] for sid in explained}
+    populate_track_match_cache(
+        [sp for sp in sp_tracks if sp["id"] not in explained],
+        [td for td in td_tracks if td.id not in explained_tidal],
+    )
+
+    for spotify_id, tidal_id in known.items():
+        if track_match_cache.get(spotify_id) is None:
+            track_match_cache.insert((spotify_id, tidal_id))
+
+
 def get_new_sp_tracks(
     sp_tracks: Sequence[t_spotify.SpotifyTrack],
 ) -> List[t_spotify.SpotifyTrack]:

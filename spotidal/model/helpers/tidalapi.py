@@ -22,13 +22,37 @@ def _remove_indices_from_playlist(playlist: tidalapi.UserPlaylist, indices: List
     )
     playlist._reparse()
 
-def clear_td_playlist(playlist: tidalapi.UserPlaylist, chunk_size: int = 20, max_retries: int = 10):
+def common_prefix_length(current: List[int], wanted: List[int]) -> int:
+    """How many leading tracks of `current` already are the leading tracks of
+    `wanted`, in the same order."""
+    length = 0
+    for have, want in zip(current, wanted):
+        if have != want:
+            break
+        length += 1
+    return length
+
+
+def _nothing_beyond(playlist: tidalapi.UserPlaylist, keep: int) -> bool:
+    """True if the playlist holds no items after position `keep`, trusting the
+    items endpoint rather than the (possibly stale) `num_tracks` metadata."""
+    playlist._reparse()
+    return playlist.num_tracks <= keep or not playlist.tracks(limit=1, offset=keep)
+
+
+def trim_td_playlist(
+    playlist: tidalapi.UserPlaylist, keep: int = 0, chunk_size: int = 20, max_retries: int = 10
+):
+    """Delete every track after the first `keep` ones (keep=0 clears it).
+    The kept prefix is never touched, so an interrupted trim leaves a playlist
+    that a later sync can complete by appending."""
     if not playlist._etag:
         playlist._reparse()
     with tqdm(
-        desc="> erasing existing tracks from tidal playlist", total=playlist.num_tracks
+        desc="> erasing existing tracks from tidal playlist",
+        total=max(playlist.num_tracks - keep, 0),
     ) as progress:
-        while playlist.num_tracks:
+        while playlist.num_tracks > keep:
             before = playlist.num_tracks
             # A stale etag (412) can mean a previous delete partially landed
             # server-side, or that something else touched the playlist
@@ -38,23 +62,32 @@ def clear_td_playlist(playlist: tidalapi.UserPlaylist, chunk_size: int = 20, max
             # the whole app mid-erase, potentially leaving the real TIDAL
             # playlist with only some tracks removed and nothing re-added.
             for attempt in range(max_retries):
-                indices = range(min(playlist.num_tracks, chunk_size))
+                indices = range(keep, min(playlist.num_tracks, keep + chunk_size))
                 try:
                     _remove_indices_from_playlist(playlist, indices)
                     break
                 except Exception as error:
-                    if getattr(getattr(error, "response", None), "status_code", None) != 412:
+                    status = getattr(getattr(error, "response", None), "status_code", None)
+                    if status == 400 and _nothing_beyond(playlist, keep):
+                        # tidal's track count lags behind the deletes: the last
+                        # chunk asked to delete indices that no longer exist
+                        return
+                    if status != 412:
                         raise
                     playlist._reparse()
-                    if not playlist.num_tracks:
+                    if playlist.num_tracks <= keep:
                         break
                     if attempt == max_retries - 1:
                         raise RuntimeError(
-                            f"giving up clearing tidal playlist '{playlist.name}' "
+                            f"giving up trimming tidal playlist '{playlist.name}' "
                             f"after {max_retries} consecutive 412s (etag kept going "
-                            "stale) — playlist may be left partially cleared"
+                            "stale) — playlist may be left partially trimmed"
                         ) from error
             progress.update(before - playlist.num_tracks)
+
+
+def clear_td_playlist(playlist: tidalapi.UserPlaylist, chunk_size: int = 20, max_retries: int = 10):
+    trim_td_playlist(playlist, keep=0, chunk_size=chunk_size, max_retries=max_retries)
 
 def swap_track_in_playlist(playlist: tidalapi.UserPlaylist, old_track_id: int, new_track_id: int):
     """Replace one track with another in-place. Used when an "original

@@ -7,9 +7,10 @@ from tqdm import tqdm
 from .cache import track_match_cache
 from .tidalapi import (
     add_multiple_tracks_to_playlist,
-    clear_td_playlist,
+    common_prefix_length,
     get_all_favorites,
     get_all_playlist_tracks,
+    trim_td_playlist,
 )
 
 from ...view.text import Text as t
@@ -18,6 +19,7 @@ from .sync.match import match as _match
 from .sync.search import search_new_tracks_on_td
 from .sync.cache import (
     populate_track_match_cache,
+    populate_track_match_cache_with_known_ids,
     get_tracks_for_new_td_playlist
 )
 from .sync.request_utils import repeat_on_request_error
@@ -30,6 +32,7 @@ async def sync_playlist(
     sp_playlist,
     td_playlist: tidalapi.Playlist | None,
     config: dict,
+    library=None,
 ):
     sp_tracks = await get_tracks_from_sp_playlist(
         sp_session, sp_playlist
@@ -46,12 +49,24 @@ async def sync_playlist(
         )
         old_td_tracks = []
 
-    # extract the new tracks we haven't already seen
-    populate_track_match_cache(sp_tracks, old_td_tracks)
+    # extract the new tracks we haven't already seen; the library's known
+    # tidal ids skip the (quadratic) match, but never override what is on tidal
+    known = (
+        library.tidal_ids_by_spotify_id([sp_track["id"] for sp_track in sp_tracks])
+        if library is not None else {}
+    )
+    populate_track_match_cache_with_known_ids(sp_tracks, old_td_tracks, known)
     await search_new_tracks_on_td(
         td_session, sp_tracks, sp_playlist["name"], config
     )
     new_td_track_ids = get_tracks_for_new_td_playlist(sp_tracks)
+
+    if library is not None:
+        library.fill_tidal_ids_by_spotify_id({
+            sp_track["id"]: track_match_cache.get(sp_track["id"])
+            for sp_track in sp_tracks
+            if sp_track["id"] and track_match_cache.get(sp_track["id"]) is not None
+        })
 
     # update the tidal playlist if there are changes
     old_td_track_ids = [t.id for t in old_td_tracks]
@@ -62,10 +77,17 @@ async def sync_playlist(
             td_playlist, new_td_track_ids[len(old_td_track_ids) :]
         )
     else:
-        # todo check tracks that are not in spotify
-        # erase old playlist and add new tracks from scratch if any reordering occurred
-        clear_td_playlist(td_playlist)
-        add_multiple_tracks_to_playlist(td_playlist, new_td_track_ids)
+        # something changed before the end (a track inserted, moved or removed):
+        # keep the part of the playlist that is already right and only rewrite
+        # from the first difference, so the playlist is never emptied
+        keep = common_prefix_length(old_td_track_ids, new_td_track_ids)
+        print(t.log(
+            f"rewriting tidal playlist from position {keep + 1}: "
+            f"removing {len(old_td_track_ids) - keep}, adding {len(new_td_track_ids) - keep} "
+            f"(keeping the first {keep})"
+        ))
+        trim_td_playlist(td_playlist, keep)
+        add_multiple_tracks_to_playlist(td_playlist, new_td_track_ids[keep:])
 
 async def sync_favorites(
     sp_session: spotipy.Spotify, td_session: tidalapi.Session, config: dict
@@ -113,12 +135,14 @@ def sync_playlists_wrapper(
     td_session: tidalapi.Session,
     playlists,
     config: dict,
+    library=None,
 ):
     for sp_playlist, td_playlist in playlists:
         # sync the spotify playlist to tidal
         asyncio.run(
             sync_playlist(
-                sp_session, td_session, sp_playlist, td_playlist, config
+                sp_session, td_session, sp_playlist, td_playlist, config,
+                library=library,
             )
         )
 
