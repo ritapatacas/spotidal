@@ -3,9 +3,9 @@ import time
 from dataclasses import dataclass, field
 
 import tidalapi
-from tqdm.asyncio import tqdm as atqdm
 
 from . import match as _match
+from . import progress
 from .request_utils import repeat_on_request_error
 from .text import Text as t
 
@@ -100,7 +100,7 @@ async def search_tracks(session, tracks, playlist_name) -> SearchResult:
             except Exception as error:
                 # one track giving up (a TIDAL 500 on its album, say) must not
                 # throw away the results of every other track in the batch
-                atqdm.write(t.warning(
+                progress.write(t.warning(
                     f"search failed, will try again next run: {describe(track)} ({type(error).__name__})"
                 ))
                 result.errors.append(track["id"])
@@ -110,8 +110,10 @@ async def search_tracks(session, tracks, playlist_name) -> SearchResult:
         else:
             result.not_found.append(track["id"])
 
-    await atqdm.gather(
-        *[search_one(track) for track in tracks],
-        desc=t.busy(f"searching tidal for {len(tracks)} track(s) of '{playlist_name}'"),
-    )
+    async def search_and_count(track, bar):
+        await search_one(track)
+        bar.update(1)
+
+    with progress.bar(f"searching tidal for '{playlist_name}'", len(tracks)) as bar:
+        await asyncio.gather(*[search_and_count(track, bar) for track in tracks])
     return result

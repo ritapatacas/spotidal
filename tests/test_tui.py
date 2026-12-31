@@ -1,0 +1,133 @@
+import asyncio
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from textual.widgets import Button, Input, RichLog, SelectionList
+
+from spotidal import progress, tui
+
+LINK = "37i9dQZF1DXcBWIGoYBM5M"
+MINE = [{"id": "a" * 22, "name": "House [2024]"}, {"id": "b" * 22, "name": "Techno"}]
+
+
+class TestScreen(unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        self.calls = []
+        for patcher in (
+            patch.object(tui.auth, "open_spotify", lambda ask: "sp"),
+            patch.object(tui.auth, "open_tidal", lambda: "td"),
+            patch.object(tui.spotify, "get_my_playlists", lambda sp: MINE),
+            patch.object(tui, "sync_all", self.fake_sync),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_sync(self, sp, td, references, **options):
+        confirm = options.pop("confirm_removal")
+        with progress.bar("searching", 2) as bar:
+            bar.update(2)
+        print("a line from the sync")
+        answer = None
+        if not options["dry_run"]:
+            answer = confirm([SimpleNamespace(name="Old [x]", artist=None)])
+        self.calls.append((references, options, answer))
+        return 0
+
+    async def until(self, pilot, condition):
+        for _ in range(200):
+            await pilot.pause(0.01)
+            if condition():
+                return
+        self.fail("timed out")
+
+    async def ready(self, pilot):
+        await self.until(pilot, lambda: not pilot.app.busy)
+
+    async def test_filter_keeps_the_selection_and_preview_runs(self):
+        app = tui.SpotidalApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.ready(pilot)
+            shown = app.query_one(SelectionList)
+            self.assertEqual(shown.option_count, 2)
+            self.assertTrue(app.query_one("#sync", Button).disabled)
+            shown.focus()
+            await pilot.press("space")
+            app.query_one("#search", Input).value = "tech"
+            await self.until(pilot, lambda: shown.option_count == 1)
+            app.query_one("#search", Input).value = ""
+            await self.until(pilot, lambda: shown.option_count == 2)
+            self.assertEqual(shown.selected, ["a" * 22])
+            await pilot.click("#preview")
+            await self.until(pilot, lambda: self.calls)
+            await self.ready(pilot)
+            self.assertEqual(self.calls, [(["a" * 22], {"dry_run": True, "retry": False}, None)])
+            lines = [line.text for line in app.query_one(RichLog).lines]
+            self.assertTrue(any("a line from the sync" in line for line in lines), lines)
+
+    async def test_link_is_added_and_removal_is_asked(self):
+        for button, expected in (("#remove", True), ("#cancel", False)):
+            self.calls.clear()
+            app = tui.SpotidalApp()
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self.ready(pilot)
+                app.query_one("#search", Input).focus()
+                app.query_one("#search", Input).value = f"https://open.spotify.com/playlist/{LINK}?si=1"
+                await pilot.press("enter")
+                await pilot.press("ctrl+s")
+                await self.until(pilot, lambda: isinstance(app.screen, tui.ConfirmRemoval))
+                await pilot.pause()
+                await pilot.click(button)
+                await self.until(pilot, lambda: self.calls)
+                await self.ready(pilot)
+            self.assertEqual(self.calls[0][0], [LINK])
+            self.assertIs(self.calls[0][2], expected)
+
+    async def test_youtube_link_is_refused(self):
+        app = tui.SpotidalApp()
+        async with app.run_test() as pilot:
+            await self.ready(pilot)
+            app.query_one("#search", Input).focus()
+            app.query_one("#search", Input).value = "https://youtube.com/playlist?list=x"
+            await pilot.press("enter")
+            self.assertEqual(app.chosen, set())
+
+    async def test_a_failed_login_is_reported_and_can_be_retried(self):
+        def broken(ask):
+            raise RuntimeError("no network")
+
+        app = tui.SpotidalApp()
+        with patch.object(tui.auth, "open_spotify", broken):
+            async with app.run_test() as pilot:
+                await self.ready(pilot)
+                self.assertIsNone(app.sp)
+                with patch.object(tui.auth, "open_spotify", lambda ask: "sp"):
+                    await pilot.press("ctrl+r")
+                    await self.until(pilot, lambda: app.sp == "sp")
+                    await self.ready(pilot)
+
+    async def test_missing_credentials_are_asked_for(self):
+        got = []
+        app = tui.SpotidalApp()
+        with patch.object(tui.auth, "open_spotify", lambda ask: got.append(ask()) or "sp"):
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self.until(pilot, lambda: isinstance(app.screen, tui.SpotifyCredentials))
+                app.screen.query_one("#client-id", Input).value = "id"
+                app.screen.query_one("#client-secret", Input).value = "secret"
+                await pilot.click("#save")
+                await self.ready(pilot)
+        self.assertEqual(got, [("id", "secret")])
+
+    async def test_no_quitting_while_tidal_is_being_changed(self):
+        app = tui.SpotidalApp()
+        async with app.run_test() as pilot:
+            await self.ready(pilot)
+            app.writing = True
+            await pilot.press("ctrl+q")
+            self.assertTrue(app.is_running)
+            app.writing = False
+
+
+if __name__ == "__main__":
+    unittest.main()

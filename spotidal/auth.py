@@ -14,13 +14,21 @@ SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8888/callback"
 TIDAL_TIMEOUT_S = 10
 
 
-def open_spotify() -> spotipy.Spotify:
+def ask_in_terminal() -> tuple[str, str]:
+    return input("Spotify client id: "), getpass.getpass("Spotify client secret: ")
+
+
+def open_spotify(ask=ask_in_terminal) -> spotipy.Spotify:
+    """`ask` returns (client id, client secret) when none are saved yet."""
     credentials = config.load_credentials().get("spotify")
     if not credentials:
         print(t.log("Spotify credentials needed (see README: Credentials)"))
+        client_id, client_secret = (value.strip() for value in ask())
+        if not client_id or not client_secret:
+            raise RuntimeError("no Spotify credentials given")
         credentials = {
-            "client_id": input("Spotify client id: ").strip(),
-            "client_secret": getpass.getpass("Spotify client secret: ").strip(),
+            "client_id": client_id,
+            "client_secret": client_secret,
             "redirect_uri": SPOTIFY_REDIRECT_URI,
         }
         config.save_credentials("spotify", credentials)

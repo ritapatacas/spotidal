@@ -8,6 +8,8 @@ TIDAL. Python 3.11+, Poetry. The full app is on `dev` and will move to its own r
 | File | Role |
 |---|---|
 | `cli.py` | arguments, prompts, report |
+| `tui.py` | the Textual screen (`spotidal` without arguments); runs `cli.sync_all` in a thread |
+| `progress.py` | progress bars, drawn by tqdm or by the screen |
 | `config.py` | paths and credentials, all under `~/.config/spotidal-light/` |
 | `auth.py` | Spotify and TIDAL sessions |
 | `spotify.py` | reads a source playlist |
@@ -16,7 +18,8 @@ TIDAL. Python 3.11+, Poetry. The full app is on `dev` and will move to its own r
 | `tidal.py` | reading and writing TIDAL playlists |
 | `store.py` | SQLite memory of matches and misses |
 
-Rules: source tracks are dicts shaped like Spotify's; a new source gives them that shape
+Rules: the code outside `cli.py` and `tui.py` never asks for input or draws bars itself: it takes
+a callback, or uses `progress.py`. source tracks are dicts shaped like Spotify's; a new source gives them that shape
 and a prefixed `id`. Never remove tracks from a TIDAL playlist without confirmation, and
 never empty one. A failed search is not a "not found". Never read or print credentials.
 

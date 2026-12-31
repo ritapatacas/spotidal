@@ -9,8 +9,8 @@ from .text import Text as t
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="spotidal", description="Playlists to TIDAL.")
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(prog="spotidal", description="Playlists to TIDAL. Without a command, opens the interactive screen.")
+    commands = parser.add_subparsers(dest="command")
     sync = commands.add_parser("sync", help="copy Spotify playlists to TIDAL")
     sync.add_argument("playlists", nargs="+", metavar="playlist", help="Spotify playlist URL, URI or id")
     sync.add_argument("--name", help="name of the TIDAL playlist (default: same as the source)")
@@ -42,41 +42,57 @@ def _report(result):
         print(t.grey(f"    {result.unsupported} local file(s) skipped"))
 
 
-def run_sync(args) -> int:
-    for reference in args.playlists:
-        if "youtube.com" in reference or "youtu.be" in reference:
-            print(t.error("YouTube playlists are not supported yet"))
-            return 2
-        if not spotify.playlist_id(reference):
-            print(t.error(f"not a Spotify playlist: {reference}"))
-            return 2
-    if args.name and len(args.playlists) > 1:
-        print(t.error("--name only works with one playlist"))
-        return 2
+def reference_problem(reference) -> str | None:
+    if "youtube.com" in reference or "youtu.be" in reference:
+        return "YouTube playlists are not supported yet"
+    if not spotify.playlist_id(reference):
+        return f"not a Spotify playlist: {reference}"
+    return None
 
-    sp, td = auth.open_spotify(), auth.open_tidal()
+
+def sync_all(sp, td, references, *, name=None, **options) -> int:
+    """Sync each playlist and print its report; returns how many failed."""
     config.ensure_config_dir()
     store = Store(config.DATABASE)
-    failed = False
+    failed = 0
     try:
-        for reference in args.playlists:
+        for reference in references:
             try:
                 playlist, tracks = spotify.get_playlist(sp, reference)
                 _report(sync_playlist(
-                    td, store, args.name or playlist["name"], playlist.get("description"), tracks,
-                    dry_run=args.dry_run, retry=args.retry,
-                    confirm_removal=(lambda removed: True) if args.yes else _confirm_removal,
+                    td, store, name or playlist["name"], playlist.get("description"), tracks,
+                    **options,
                 ))
             except Exception as error:  # one playlist failing must not stop the others
-                failed = True
+                failed += 1
                 print(t.error(f"{reference}: {error}"))
     finally:
         store.close()
+    return failed
+
+
+def run_sync(args) -> int:
+    problem = next(filter(None, map(reference_problem, args.playlists)), None)
+    if args.name and len(args.playlists) > 1:
+        problem = "--name only works with one playlist"
+    if problem:
+        print(t.error(problem))
+        return 2
+    failed = sync_all(
+        auth.open_spotify(), auth.open_tidal(), args.playlists, name=args.name,
+        dry_run=args.dry_run, retry=args.retry,
+        confirm_removal=(lambda removed: True) if args.yes else _confirm_removal,
+    )
     return 1 if failed else 0
 
 
 def main():
     args = _parser().parse_args()
+    if args.command is None:
+        from .tui import SpotidalApp  # only the screen needs Textual
+
+        SpotidalApp().run()
+        return
     try:
         sys.exit(run_sync(args))
     except KeyboardInterrupt:

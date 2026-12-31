@@ -1,6 +1,6 @@
 # Spotidal
 
-Copies your Spotify playlists to TIDAL, from the command line.
+Copies your Spotify playlists to TIDAL, in the terminal.
 
 > This is the **light** version, in progress on the `light` branch.
 > Still to come: downloading TIDAL playlists as FLAC, FLAC to MP3, and YouTube playlists.
@@ -11,6 +11,16 @@ Needs Python 3.11+ and [Poetry](https://python-poetry.org/).
 
 ```bash
 poetry install
+poetry run spotidal
+```
+
+That opens a screen with your Spotify playlists: type to filter, `space` to choose, or paste
+a playlist link and press `enter`. **Preview** (`ctrl+p`) searches and reports without
+changing TIDAL; **Sync** (`ctrl+s`) does it.
+
+Or without the screen, for scripts:
+
+```bash
 poetry run spotidal sync 'https://open.spotify.com/playlist/<id>' --dry-run   # look first
 poetry run spotidal sync 'https://open.spotify.com/playlist/<id>'
 ```

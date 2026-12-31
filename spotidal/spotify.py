@@ -49,3 +49,14 @@ async def _get_playlist(session, id_):
         if not page["next"]:
             return playlist, tracks
         offset += PAGE_SIZE
+
+
+def get_my_playlists(session: spotipy.Spotify) -> list[dict]:
+    """The playlists in the user's Spotify library, their own and followed ones."""
+    playlists, offset = [], 0
+    while True:
+        page = session.current_user_playlists(limit=50, offset=offset)
+        playlists += [playlist for playlist in page["items"] if playlist]
+        if not page["next"]:
+            return playlists
+        offset += 50

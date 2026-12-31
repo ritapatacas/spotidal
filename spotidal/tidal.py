@@ -3,13 +3,9 @@ import math
 import time
 import tidalapi
 from typing import List
-from tqdm import tqdm
-from tqdm.asyncio import tqdm as atqdm
+from . import progress
 from .text import Text as t
 
-
-progress_color = "\033[38;5;102m"
-reset_color = "\033[0m"
 
 
 def _remove_indices_from_playlist(playlist: tidalapi.UserPlaylist, indices: List[int]):
@@ -48,10 +44,11 @@ def trim_td_playlist(
     that a later sync can complete by appending."""
     if not playlist._etag:
         playlist._reparse()
-    with tqdm(
-        desc="> erasing existing tracks from tidal playlist",
-        total=max(playlist.num_tracks - keep, 0),
-    ) as progress:
+    with progress.bar(
+        "removing tracks from the tidal playlist",
+        max(playlist.num_tracks - keep, 0),
+        writing=True,
+    ) as bar:
         while playlist.num_tracks > keep:
             before = playlist.num_tracks
             # A stale etag (412) can mean a previous delete partially landed
@@ -83,16 +80,16 @@ def trim_td_playlist(
                             f"after {max_retries} consecutive 412s (etag kept going "
                             "stale) — playlist may be left partially trimmed"
                         ) from error
-            progress.update(before - playlist.num_tracks)
+            bar.update(before - playlist.num_tracks)
 
 
 def add_multiple_tracks_to_playlist(
     playlist: tidalapi.UserPlaylist, track_ids: List[int], chunk_size: int = 20
 ):
     offset = 0
-    with tqdm(
-        desc=t.busy('adding new tracks to tidal playlist'), total=len(track_ids)
-    ) as progress:
+    with progress.bar(
+        "adding tracks to the tidal playlist", len(track_ids), writing=True
+    ) as bar:
         while offset < len(track_ids):
             count = min(chunk_size, len(track_ids) - offset)
             if not playlist._etag:
@@ -105,9 +102,9 @@ def add_multiple_tracks_to_playlist(
                 playlist._reparse()
                 playlist.add(track_ids[offset : offset + chunk_size])
             offset += count
-            progress.update(count)
+            bar.update(count)
 
-async def _get_all_chunks(url, session, parser, params={}, show_progress=True) -> List[tidalapi.Track]:
+async def _get_all_chunks(url, session, parser, params={}) -> List[tidalapi.Track]:
     """
     Helper function to get all items from a Tidal endpoint in parallel
     The main library doesn't provide the total number of items or expose the raw json, so use this wrapper instead
@@ -141,19 +138,7 @@ async def _get_all_chunks(url, session, parser, params={}, show_progress=True) -
             )
             for offset in offsets
         ]
-        if show_progress:
-            extra_results = await atqdm.gather(
-                *chunk_requests,
-                desc=t.busy("fetching additional data chunks"),
-                ncols=70,
-                leave=False,
-                bar_format=(
-                    f"{progress_color}{{desc}}: {{percentage:3.0f}}%|"
-                    "{bar:20}| {n_fmt}/{total_fmt}"
-                ),
-            )
-        else:
-            extra_results = await asyncio.gather(*chunk_requests)
+        extra_results = await asyncio.gather(*chunk_requests)
         for extra_result in extra_results:
             items.extend(extra_result)
     return items
@@ -162,7 +147,7 @@ async def get_all_playlists(
     user: tidalapi.User, chunk_size: int = 10
 ) -> List[tidalapi.Playlist]:
     """Get all user playlists from Tidal in chunks"""
-    tqdm.write(t.busy(f"loading playlists from Tidal user"))
+    print(t.busy("loading tidal playlists"))
     params = {
         "limit": chunk_size,
     }
@@ -175,7 +160,6 @@ async def get_all_playlists(
 
 async def get_all_playlist_tracks(
     playlist: tidalapi.Playlist, chunk_size: int = 20, show_log: bool = True,
-    show_progress: bool = True,
 ) -> List[tidalapi.Track]:
     """Get all tracks from tidal playlist in chunks"""
     params = {
@@ -188,5 +172,4 @@ async def get_all_playlist_tracks(
         session=playlist.session,
         parser=playlist.session.parse_track,
         params=params,
-        show_progress=show_progress,
     )
