@@ -3,6 +3,8 @@ playlist. Source tracks are dicts shaped like Spotify's track objects."""
 import asyncio
 from dataclasses import dataclass, field
 
+import tidalapi
+
 from .match import match_existing
 from .search import search_tracks
 from .text import Text as t
@@ -33,14 +35,45 @@ def _wanted_ids(tracks, matches):
     return list(dict.fromkeys(matches[s["id"]] for s in tracks if s["id"] in matches))
 
 
-def find_playlist(playlists, name):
-    same_name = [playlist for playlist in playlists if playlist.name == name]
-    if len(same_name) > 1:
+def _cache_key(session):
+    return f"tidal:playlists:{session.user.id}"
+
+
+def _list_playlists(session, store):
+    listed = [[p.id, p.name] for p in asyncio.run(get_all_playlists(session.user))]
+    store.cache(_cache_key(session), listed)
+    return listed
+
+
+def _open_named(session, listed, name):
+    ids = [id_ for id_, listed_name in listed if listed_name == name]
+    if len(ids) > 1:
         raise RuntimeError(
-            f"there are {len(same_name)} TIDAL playlists called '{name}'; "
+            f"there are {len(ids)} TIDAL playlists called '{name}'; "
             "rename one, or choose another name with --name"
         )
-    return same_name[0] if same_name else None
+    if not ids:
+        return None
+    try:
+        playlist = session.playlist(ids[0])
+    except tidalapi.exceptions.ObjectNotFound:
+        return None
+    return playlist if playlist.name == name else None
+
+
+def find_playlist(session, store, name, *, sure=False):
+    """The user's TIDAL playlist called `name`, or None. The list of playlists comes
+    from the cache; `sure` lists them again before answering None, because the
+    caller is about to create one."""
+    listed = store.cached(_cache_key(session))
+    if listed is None:
+        return _open_named(session, _list_playlists(session, store), name)
+    playlist = _open_named(session, listed, name)
+    # listed but gone or renamed: the cache is wrong, whatever the caller needs
+    outdated = playlist is None and any(listed_name == name for _, listed_name in listed)
+    if playlist is None and (sure or outdated):
+        playlist = _open_named(session, _list_playlists(session, store), name)
+    return playlist
 
 
 def sync_playlist(
@@ -55,7 +88,7 @@ def sync_playlist(
         print(t.warning(f"'{name}' has no tracks to sync"))
         return result
 
-    playlist = find_playlist(asyncio.run(get_all_playlists(session.user)), name)
+    playlist = find_playlist(session, store, name, sure=not dry_run)
     current = asyncio.run(get_all_playlist_tracks(playlist)) if playlist else []
 
     matches = match_existing(usable, current, store.known([s["id"] for s in usable]))
@@ -103,6 +136,10 @@ def sync_playlist(
 
     if playlist is None:
         playlist = session.user.create_playlist(name, description or "")
+        store.cache(
+            _cache_key(session),
+            [*(store.cached(_cache_key(session)) or []), [playlist.id, playlist.name]],
+        )
     # Keep the part that is already right and rewrite only from the first
     # difference, so an interrupted run never leaves the playlist empty.
     keep = common_prefix_length(current_ids, wanted)

@@ -1,5 +1,7 @@
 """What earlier runs already found out, in a small SQLite file:
-source track id -> TIDAL track id, and which tracks were not on TIDAL."""
+source track id -> TIDAL track id, which tracks were not on TIDAL, and a cache of
+what Spotify and TIDAL answered, kept until `clear_cache` ("fresh")."""
+import json
 import sqlite3
 import time
 
@@ -16,6 +18,23 @@ class Store:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS not_found (source_id TEXT PRIMARY KEY, retry_at REAL NOT NULL)"
             )
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+
+    def cached(self, key):
+        """The saved value, or None."""
+        row = self._db.execute("SELECT value FROM cache WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def cache(self, key, value):
+        with self._db:
+            self._db.execute("INSERT OR REPLACE INTO cache VALUES (?, ?)", (key, json.dumps(value)))
+
+    def clear_cache(self):
+        """Forget the answers, not the matches."""
+        with self._db:
+            self._db.execute("DELETE FROM cache")
 
     def known(self, source_ids) -> dict:
         """{source_id: tidal_id} for the ids that were matched before."""

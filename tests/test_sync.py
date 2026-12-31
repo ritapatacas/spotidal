@@ -2,6 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tidalapi
+
 from spotidal import sync
 from spotidal.store import Store
 
@@ -19,6 +21,7 @@ def tidal(n):
 
 class FakePlaylist:
     def __init__(self, name, ids=()):
+        self.id = f"id-{id(self)}"
         self.name, self.items = name, [tidal(i) for i in ids]
 
     @property
@@ -31,9 +34,17 @@ class FakeAccount:
 
     def __init__(self, *playlists):
         self.playlists = list(playlists)
+        self.id = "me"
+        self.listings = 0
         self.searched = []
         self.failing = set()
         self.user = self
+
+    def playlist(self, id_):
+        for playlist in self.playlists:
+            if playlist.id == id_:
+                return playlist
+        raise tidalapi.exceptions.ObjectNotFound("gone")
 
     def create_playlist(self, name, description):
         self.playlists.append(FakePlaylist(name))
@@ -48,7 +59,8 @@ class TestSyncPlaylist(unittest.TestCase):
 
     def sync(self, account, tracks, **options):
         async def playlists(user):
-            return account.playlists
+            account.listings += 1
+            return list(account.playlists)
 
         async def items(playlist):
             return list(playlist.items)
@@ -130,6 +142,39 @@ class TestSyncPlaylist(unittest.TestCase):
             self.sync(account, [source(i) for i in range(1, 10)])
         self.assertEqual(account.playlists[0].ids, [1])
         self.assertFalse(self.store.recently_not_found("sp2"))
+
+    def test_the_tidal_playlists_are_listed_once(self):
+        account = FakeAccount()
+        self.sync(account, [source(1)], dry_run=True)
+        self.sync(account, [source(1)], dry_run=True)
+        self.assertEqual(account.listings, 1)
+        self.sync(account, [source(1)])  # about to create: makes sure first
+        self.assertEqual(account.listings, 2)
+        self.sync(account, [source(1), source(2)])  # the new one is in the cache
+        self.assertEqual(account.listings, 2)
+        self.assertEqual(account.playlists[0].ids, [1, 2])
+        self.store.clear_cache()
+        self.sync(account, [source(1), source(2)])
+        self.assertEqual(account.listings, 3)
+        self.assertEqual(account.searched, ["sp1", "sp2"])  # fresh keeps the matches
+
+    def test_a_playlist_created_elsewhere_is_not_duplicated(self):
+        account = FakeAccount()
+        self.sync(account, [source(1)], dry_run=True)
+        account.playlists.append(FakePlaylist("mix", [1]))
+        self.sync(account, [source(1), source(2)])
+        self.assertEqual([p.ids for p in account.playlists], [[1, 2]])
+
+    def test_a_playlist_deleted_or_renamed_elsewhere_is_created_again(self):
+        account = FakeAccount(FakePlaylist("mix", [1]), FakePlaylist("other"))
+        self.sync(account, [source(1)])
+        account.playlists[0].name = "renamed"
+        self.sync(account, [source(1), source(2)])
+        self.assertEqual([(p.name, p.ids) for p in account.playlists],
+                         [("renamed", [1]), ("other", []), ("mix", [1, 2])])
+        del account.playlists[2]
+        self.sync(account, [source(1)])
+        self.assertEqual(account.playlists[2].ids, [1])
 
     def test_two_tidal_playlists_with_the_name_are_an_error(self):
         with self.assertRaises(RuntimeError):

@@ -23,18 +23,25 @@ def playlist_id(reference: str) -> str | None:
     return found.group(1) if found else None
 
 
-def get_playlist(session: spotipy.Spotify, reference: str) -> tuple[dict, list[dict]]:
-    """(playlist, tracks), in playlist order. Podcast episodes are left out."""
-    return asyncio.run(_get_playlist(session, playlist_id(reference)))
+def get_playlist(session: spotipy.Spotify, reference: str, store) -> tuple[dict, list[dict]]:
+    """(playlist, tracks), in playlist order. Podcast episodes are left out.
+
+    The tracks are only loaded when the playlist changed since the last time:
+    Spotify gives every version of a playlist its own snapshot id."""
+    return asyncio.run(_get_playlist(session, playlist_id(reference), store))
 
 
-async def _get_playlist(session, id_):
+async def _get_playlist(session, id_, store):
     async def call(function, *args, **kwargs):
         return await asyncio.to_thread(function, *args, **kwargs)
 
     playlist = await repeat_on_request_error(
-        call, session.playlist, id_, fields="id,name,description"
+        call, session.playlist, id_, fields="id,name,description,snapshot_id"
     )
+    key = f"spotify:tracks:{id_}"
+    saved = store.cached(key)
+    if saved and playlist.get("snapshot_id") and saved["snapshot_id"] == playlist["snapshot_id"]:
+        return playlist, saved["tracks"]
     print(t.busy(f"loading spotify playlist '{playlist['name']}'"))
     tracks, offset = [], 0
     while True:
@@ -47,16 +54,26 @@ async def _get_playlist(session, id_):
             if track and track.get("type", "track") == "track":
                 tracks.append(track)
         if not page["next"]:
+            store.cache(key, {"snapshot_id": playlist.get("snapshot_id"), "tracks": tracks})
             return playlist, tracks
         offset += PAGE_SIZE
 
 
-def get_my_playlists(session: spotipy.Spotify) -> list[dict]:
-    """The playlists in the user's Spotify library, their own and followed ones."""
-    playlists, offset = [], 0
+MY_PLAYLISTS = "spotify:playlists"
+
+
+def cached_my_playlists(store) -> dict | None:
+    """What the last `load_my_playlists` returned, or None."""
+    return store.cached(MY_PLAYLISTS)
+
+
+def load_my_playlists(session: spotipy.Spotify, store) -> dict:
+    """{id: name} of the user's Spotify library, own and followed playlists."""
+    playlists, offset = {}, 0
     while True:
         page = session.current_user_playlists(limit=50, offset=offset)
-        playlists += [playlist for playlist in page["items"] if playlist]
+        playlists.update((p["id"], p["name"]) for p in page["items"] if p)
         if not page["next"]:
+            store.cache(MY_PLAYLISTS, playlists)
             return playlists
         offset += 50

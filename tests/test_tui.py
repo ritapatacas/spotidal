@@ -1,24 +1,37 @@
-import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from textual.widgets import Button, Input, RichLog, SelectionList
 
-from spotidal import progress, tui
+from spotidal import config, progress, tui
 
 LINK = "37i9dQZF1DXcBWIGoYBM5M"
 MINE = [{"id": "a" * 22, "name": "House [2024]"}, {"id": "b" * 22, "name": "Techno"}]
+
+
+class FakeSpotify:
+    listings = 0
+
+    def current_user_playlists(self, limit, offset):
+        self.listings += 1
+        return {"items": MINE, "next": None}
 
 
 class TestScreen(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self.calls = []
+        self.sp = FakeSpotify()
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
         for patcher in (
-            patch.object(tui.auth, "open_spotify", lambda ask: "sp"),
+            patch.object(config, "CONFIG_DIR", Path(home.name)),
+            patch.object(config, "DATABASE", Path(home.name) / "matches.db"),
+            patch.object(tui.auth, "open_spotify", lambda ask: self.sp),
             patch.object(tui.auth, "open_tidal", lambda: "td"),
-            patch.object(tui.spotify, "get_my_playlists", lambda sp: MINE),
             patch.object(tui, "sync_all", self.fake_sync),
         ):
             patcher.start()
@@ -84,6 +97,20 @@ class TestScreen(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.calls[0][0], [LINK])
             self.assertIs(self.calls[0][2], expected)
 
+    async def test_playlists_are_loaded_once_until_fresh(self):
+        for _ in range(2):
+            app = tui.SpotidalApp()
+            async with app.run_test() as pilot:
+                await self.ready(pilot)
+                self.assertEqual(app.query_one(SelectionList).option_count, 2)
+        self.assertEqual(self.sp.listings, 1)
+        app = tui.SpotidalApp()
+        async with app.run_test() as pilot:
+            await self.ready(pilot)
+            await pilot.press("ctrl+r")
+            await self.until(pilot, lambda: self.sp.listings == 2)
+            await self.ready(pilot)
+
     async def test_youtube_link_is_refused(self):
         app = tui.SpotidalApp()
         async with app.run_test() as pilot:
@@ -102,15 +129,15 @@ class TestScreen(unittest.IsolatedAsyncioTestCase):
             async with app.run_test() as pilot:
                 await self.ready(pilot)
                 self.assertIsNone(app.sp)
-                with patch.object(tui.auth, "open_spotify", lambda ask: "sp"):
+                with patch.object(tui.auth, "open_spotify", lambda ask: self.sp):
                     await pilot.press("ctrl+r")
-                    await self.until(pilot, lambda: app.sp == "sp")
+                    await self.until(pilot, lambda: app.sp is self.sp)
                     await self.ready(pilot)
 
     async def test_missing_credentials_are_asked_for(self):
         got = []
         app = tui.SpotidalApp()
-        with patch.object(tui.auth, "open_spotify", lambda ask: got.append(ask()) or "sp"):
+        with patch.object(tui.auth, "open_spotify", lambda ask: got.append(ask()) or self.sp):
             async with app.run_test(size=(120, 40)) as pilot:
                 await self.until(pilot, lambda: isinstance(app.screen, tui.SpotifyCredentials))
                 app.screen.query_one("#client-id", Input).value = "id"

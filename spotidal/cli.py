@@ -16,6 +16,7 @@ def _parser():
     sync.add_argument("--name", help="name of the TIDAL playlist (default: same as the source)")
     sync.add_argument("--dry-run", action="store_true", help="search and report, change nothing on TIDAL")
     sync.add_argument("--retry", action="store_true", help="search again for tracks not found in the last 7 days")
+    sync.add_argument("--fresh", action="store_true", help="ask Spotify and TIDAL for everything again instead of using the cache")
     sync.add_argument("--yes", action="store_true", help="do not ask before removing tracks from a TIDAL playlist")
     return parser
 
@@ -50,15 +51,21 @@ def reference_problem(reference) -> str | None:
     return None
 
 
-def sync_all(sp, td, references, *, name=None, **options) -> int:
-    """Sync each playlist and print its report; returns how many failed."""
+def open_store() -> Store:
     config.ensure_config_dir()
-    store = Store(config.DATABASE)
+    return Store(config.DATABASE)
+
+
+def sync_all(sp, td, references, *, name=None, fresh=False, **options) -> int:
+    """Sync each playlist and print its report; returns how many failed."""
+    store = open_store()
     failed = 0
     try:
+        if fresh:
+            store.clear_cache()
         for reference in references:
             try:
-                playlist, tracks = spotify.get_playlist(sp, reference)
+                playlist, tracks = spotify.get_playlist(sp, reference, store)
                 _report(sync_playlist(
                     td, store, name or playlist["name"], playlist.get("description"), tracks,
                     **options,
@@ -80,7 +87,7 @@ def run_sync(args) -> int:
         return 2
     failed = sync_all(
         auth.open_spotify(), auth.open_tidal(), args.playlists, name=args.name,
-        dry_run=args.dry_run, retry=args.retry,
+        dry_run=args.dry_run, retry=args.retry, fresh=args.fresh,
         confirm_removal=(lambda removed: True) if args.yes else _confirm_removal,
     )
     return 1 if failed else 0

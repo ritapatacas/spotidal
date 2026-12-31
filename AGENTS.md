@@ -16,12 +16,14 @@ TIDAL. Python 3.11+, Poetry. The full app is on `dev` and will move to its own r
 | `sync.py` | the sync itself; does not know where the tracks came from |
 | `search.py`, `match.py` | finding a source track on TIDAL |
 | `tidal.py` | reading and writing TIDAL playlists |
-| `store.py` | SQLite memory of matches and misses |
+| `store.py` | SQLite memory of matches and misses, and the cache of playlist lists |
 
 Rules: the code outside `cli.py` and `tui.py` never asks for input or draws bars itself: it takes
 a callback, or uses `progress.py`. source tracks are dicts shaped like Spotify's; a new source gives them that shape
 and a prefixed `id`. Never remove tracks from a TIDAL playlist without confirmation, and
-never empty one. A failed search is not a "not found". Never read or print credentials.
+never empty one. A failed search is not a "not found". Playlist lists come from the cache
+until the user asks for fresh ones; the TIDAL tracks about to be edited never do. Tests must
+not touch the real `~/.config/spotidal-light`. Never read or print credentials.
 
 Planned: TIDAL to FLAC (from `td_downloader.py` and `preview_guard.py` on `dev`), FLAC to
 MP3 (`flac_to_mp3.py` on `dev`), YouTube playlists (new).

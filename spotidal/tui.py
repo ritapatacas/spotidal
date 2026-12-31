@@ -3,6 +3,7 @@ background thread and is the same as the command line's: what it prints goes to
 the log, its progress to the bar, its questions to dialogs."""
 import threading
 from concurrent.futures import Future
+from contextlib import closing
 
 from rich.text import Text as RichText
 from textual import events, on
@@ -15,7 +16,7 @@ from textual.widgets import (
 from textual.widgets.selection_list import Selection
 
 from . import auth, progress, spotify
-from .cli import reference_problem, sync_all
+from .cli import open_store, reference_problem, sync_all
 from .text import Text as t
 
 
@@ -112,7 +113,7 @@ class SpotidalApp(App):
     BINDINGS = [
         ("ctrl+p", "preview", "Preview"),
         ("ctrl+s", "sync", "Sync"),
-        ("ctrl+r", "connect", "Reload playlists"),
+        ("ctrl+r", "fresh", "Fresh"),
         ("ctrl+q", "quit", "Quit"),
     ]
     ENABLE_COMMAND_PALETTE = False  # it would take ctrl+p
@@ -150,7 +151,7 @@ class SpotidalApp(App):
         self.query_one("#bar").display = False
         self.begin_capture_print(self)
         progress.use(self)
-        self.action_connect()
+        self.start("connecting (a login page may open in the browser)", self._connect)
 
     def on_unmount(self):
         progress.use(progress.Terminal())
@@ -274,13 +275,23 @@ class SpotidalApp(App):
 
     # --- actions ---
 
-    def action_connect(self):
-        self.start("connecting (a login page may open in the browser)", self._connect)
+    def action_fresh(self):
+        self.start("asking Spotify for the playlists again", lambda: self._connect(fresh=True))
 
-    def _connect(self):
+    def _connect(self, fresh=False):
+        with closing(open_store()) as store:
+            saved = None if fresh else spotify.cached_my_playlists(store)
+        if saved is not None:  # shown at once, before the logins
+            self.call_from_thread(self._loaded, saved)
         self.sp = self.sp or auth.open_spotify(lambda: self.ask(SpotifyCredentials()))
         self.td = self.td or auth.open_tidal()
-        playlists = {p["id"]: p["name"] for p in spotify.get_my_playlists(self.sp)}
+        if saved is not None:
+            print(t.log(f"connected; {len(saved)} saved playlist(s), ctrl+r for fresh ones"))
+            return
+        with closing(open_store()) as store:
+            if fresh:
+                store.clear_cache()
+            playlists = spotify.load_my_playlists(self.sp, store)
         print(t.log(f"connected; {len(playlists)} Spotify playlist(s)"))
         self.call_from_thread(self._loaded, playlists)
 
