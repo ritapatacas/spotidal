@@ -40,8 +40,8 @@ order. If that would remove tracks from it, you are shown which and asked first.
 
 ### Cache
 
-The lists of your playlists are saved, so opening the screen or syncing does not load them
-again. After creating or renaming playlists, press `ctrl+r` (**Fresh**) or use `--fresh`.
+The lists of your playlists, with their number of tracks, are saved, so opening the screen or syncing does not load them
+again. After creating, renaming or changing playlists, press `ctrl+r` (**Fresh**) or use `--fresh`.
 A Spotify playlist's tracks are loaded again only when it changed. The tracks of the TIDAL
 playlist being synced are always read, because they are about to be edited.
 

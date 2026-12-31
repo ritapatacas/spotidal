@@ -59,7 +59,17 @@ async def _get_playlist(session, id_, store):
         offset += PAGE_SIZE
 
 
-MY_PLAYLISTS = "spotify:playlists"
+MY_PLAYLISTS = "spotify:playlists:with-totals"
+
+
+def _name_and_total(playlist) -> list:
+    # the API is renaming "tracks" to "items"
+    return [playlist["name"], (playlist.get("tracks") or playlist.get("items") or {}).get("total")]
+
+
+def look_up(session: spotipy.Spotify, id_: str) -> list:
+    """[name, number of tracks] of one playlist."""
+    return _name_and_total(session.playlist(id_, fields="name,tracks(total),items(total)"))
 
 
 def cached_my_playlists(store) -> dict | None:
@@ -68,11 +78,12 @@ def cached_my_playlists(store) -> dict | None:
 
 
 def load_my_playlists(session: spotipy.Spotify, store) -> dict:
-    """{id: name} of the user's Spotify library, own and followed playlists."""
+    """{id: [name, number of tracks]} of the user's Spotify library, own and followed
+    playlists. The number is None if Spotify did not say."""
     playlists, offset = {}, 0
     while True:
         page = session.current_user_playlists(limit=50, offset=offset)
-        playlists.update((p["id"], p["name"]) for p in page["items"] if p)
+        playlists.update((p["id"], _name_and_total(p)) for p in page["items"] if p)
         if not page["next"]:
             store.cache(MY_PLAYLISTS, playlists)
             return playlists

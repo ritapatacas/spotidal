@@ -9,7 +9,7 @@ from textual.widgets import Button, Input, RichLog, SelectionList
 from spotidal import config, progress, tui
 
 LINK = "37i9dQZF1DXcBWIGoYBM5M"
-MINE = [{"id": "a" * 22, "name": "House [2024]"}, {"id": "b" * 22, "name": "Techno"}]
+MINE = [{"id": "a" * 22, "name": "House [2024]", "tracks": {"total": 128}}, {"id": "b" * 22, "name": "Techno"}]
 
 
 class FakeSpotify:
@@ -18,6 +18,9 @@ class FakeSpotify:
     def current_user_playlists(self, limit, offset):
         self.listings += 1
         return {"items": MINE, "next": None}
+
+    def playlist(self, id_, fields):
+        return {"name": "From a link", "tracks": {"total": 7}}
 
 
 class TestScreen(unittest.IsolatedAsyncioTestCase):
@@ -110,6 +113,25 @@ class TestScreen(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+r")
             await self.until(pilot, lambda: self.sp.listings == 2)
             await self.ready(pilot)
+
+    async def test_number_of_tracks_is_shown_also_for_links(self):
+        def labels(app):
+            shown = app.query_one(SelectionList)
+            return [str(shown.get_option_at_index(i).prompt) for i in range(shown.option_count)]
+
+        app = tui.SpotidalApp()
+        async with app.run_test() as pilot:
+            await self.ready(pilot)
+            self.assertEqual(labels(app), ["House [2024]  128", "Techno"])
+            app.busy = True  # something is running: the link waits
+            app.query_one("#search", Input).focus()
+            app.query_one("#search", Input).value = LINK
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertEqual(labels(app)[0], f"link: {LINK}")
+            app.finish()
+            await self.until(pilot, lambda: labels(app)[0] == "From a link  7")
+            self.assertEqual(app.query_one(SelectionList).selected, [LINK])
 
     async def test_youtube_link_is_refused(self):
         app = tui.SpotidalApp()

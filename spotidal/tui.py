@@ -121,6 +121,8 @@ class SpotidalApp(App):
     def __init__(self):
         super().__init__()
         self.names = {}  # playlist id -> name, in the order shown
+        self.totals = {}  # playlist id -> number of tracks, when known
+        self.unnamed = []  # pasted links whose name is still to be looked up
         self.chosen = set()
         self.busy = False
         self.writing = False
@@ -184,6 +186,7 @@ class SpotidalApp(App):
         self.busy = self.writing = False
         self.query_one("#step", Label).update("")
         self.refresh_buttons()
+        self.look_up_links()
 
     def ask(self, screen):
         """Called from the background: show a dialog and wait for its answer."""
@@ -224,16 +227,23 @@ class SpotidalApp(App):
 
     # --- choosing playlists ---
 
+    def label(self, id_):
+        total = self.totals.get(id_)
+        label = RichText(self.names[id_])
+        return label if total is None else label.append(f"  {total}", style="dim")
+
     def show_playlists(self):
         wanted = self.query_one("#search", Input).value.strip().lower()
         shown = self.query_one("#playlists", SelectionList)
+        highlighted = shown.highlighted
         shown.clear_options()
         shown.add_options(
-            Selection(RichText(name), id_, id_ in self.chosen)
+            Selection(self.label(id_), id_, id_ in self.chosen)
             for id_, name in self.names.items() if wanted in name.lower()
         )
         if shown.option_count:
-            shown.highlighted = 0  # so that space works without moving first
+            # never None, so that space works without moving first
+            shown.highlighted = min(highlighted or 0, shown.option_count - 1)
 
     def refresh_buttons(self):
         ready = not self.busy and bool(self.chosen) and bool(self.sp and self.td)
@@ -258,11 +268,36 @@ class SpotidalApp(App):
             self.notify(problem, severity="error", markup=False)
             return
         id_ = spotify.playlist_id(reference)
+        if id_ not in self.names:
+            self.unnamed.append(id_)
         self.names = {id_: self.names.get(id_, f"link: {id_}"), **self.names}
         self.chosen.add(id_)
         event.input.value = ""
         self.show_playlists()
         self.refresh_buttons()
+        self.look_up_links()
+
+    def look_up_links(self):
+        """Name and size of the pasted links, only while nothing else is running
+        (`finish` calls it again)."""
+        if self.busy or not self.sp or not self.unnamed:
+            return
+        ids, self.unnamed = self.unnamed, []
+
+        def run():
+            for id_ in ids:
+                try:
+                    found = spotify.look_up(self.sp, id_)
+                except Exception:
+                    continue  # it keeps the id as its name; syncing it reports the error
+                if self.is_running:
+                    self.call_from_thread(self._named, id_, *found)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _named(self, id_, name, total):
+        self.names[id_], self.totals[id_] = name, total
+        self.show_playlists()
 
     @on(SelectionList.SelectionToggled)
     def toggle(self, event):
@@ -297,7 +332,8 @@ class SpotidalApp(App):
 
     def _loaded(self, playlists):
         links = {id_: name for id_, name in self.names.items() if id_ in self.chosen}
-        self.names = {**links, **playlists}
+        self.names = {**links, **{id_: name for id_, (name, _) in playlists.items()}}
+        self.totals.update((id_, total) for id_, (_, total) in playlists.items())
         self.show_playlists()
 
     @on(Button.Pressed, "#preview")
