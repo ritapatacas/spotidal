@@ -3,7 +3,7 @@
 Copies your Spotify playlists to TIDAL, in the terminal.
 
 > This is the **light** version, in progress on the `light` branch.
-> Still to come: downloading TIDAL playlists as FLAC, FLAC to MP3, and YouTube playlists.
+> Still to come: YouTube playlists.
 
 ## Use
 
@@ -14,29 +14,43 @@ poetry install
 poetry run spotidal
 ```
 
-That opens a screen with your Spotify playlists: type to filter, `space` to choose, or paste
-a playlist link and press `enter`. **Preview** (`ctrl+p`) searches and reports without
-changing TIDAL; **Sync** (`ctrl+s`) does it.
+That opens a screen with two tabs, **Spotify → TIDAL** and **TIDAL → FLAC**. In both, type to
+filter, `space` to choose, or paste a playlist link and press `enter`. `ctrl+s` starts the
+sync or the download; `ctrl+p` previews a sync without changing TIDAL.
 
-Or without the screen, for scripts:
+Or without the screen:
 
 ```bash
-poetry run spotidal sync 'https://open.spotify.com/playlist/<id>' --dry-run   # look first
-poetry run spotidal sync 'https://open.spotify.com/playlist/<id>'
+poetry run spotidal sync '<spotify playlist link>' --dry-run   # look first
+poetry run spotidal sync '<spotify playlist link>'
+poetry run spotidal download '<tidal playlist link, or its name>' --mp3
+poetry run spotidal convert                                    # every downloaded FLAC to MP3
 ```
 
-Keep the quotes: the shell trips over the `?` in shared links.
+Keep the quotes: the shell trips over the `?` in shared links. `--help` after a command
+lists its options.
 
-| Option | |
-|---|---|
-| `--dry-run` | search and report, change nothing on TIDAL |
-| `--name NAME` | name of the TIDAL playlist (default: the same name) |
-| `--retry` | search again for tracks that were not found in the last 7 days |
-| `--fresh` | ask Spotify and TIDAL for everything again |
-| `--yes` | do not ask before removing tracks |
+### Sync
 
 The TIDAL playlist **with the same name** is made to match the source: same tracks, same
 order. If that would remove tracks from it, you are shown which and asked first.
+
+### Download and MP3
+
+Needs a TIDAL account with an active subscription, and two programs:
+
+```bash
+brew install ffmpeg
+pipx install tidekeeper
+```
+
+Files go to `<folder>/flac/<playlist>/<artist> - <title>.flac`, and the MP3 (320 kbps) to the
+same place under `<folder>/mp3`. The folder is `~/Music/Spotidal` until you choose another.
+What is already there is skipped, so running it again only gets what is missing.
+
+The first download opens a TIDAL login of its own; it can be another account than the one with
+the playlists. `spotidal download --login` changes it. Only whole, lossless files are kept: a
+30 s preview, a cut file or a lossy version is reported as failed.
 
 ### Cache
 

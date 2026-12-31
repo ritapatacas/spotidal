@@ -1,10 +1,12 @@
 import argparse
+import asyncio
 import sys
+from pathlib import Path
 
-from . import auth, config, spotify
+from . import auth, config, convert, download, spotify, tidal
 from .search import describe
 from .store import Store
-from .sync import sync_playlist
+from .sync import find_playlist, sync_playlist
 from .text import Text as t
 
 
@@ -18,6 +20,14 @@ def _parser():
     sync.add_argument("--retry", action="store_true", help="search again for tracks not found in the last 7 days")
     sync.add_argument("--fresh", action="store_true", help="ask Spotify and TIDAL for everything again instead of using the cache")
     sync.add_argument("--yes", action="store_true", help="do not ask before removing tracks from a TIDAL playlist")
+    down = commands.add_parser("download", help="download TIDAL playlists as FLAC")
+    down.add_argument("playlists", nargs="+", metavar="playlist", help="TIDAL playlist URL or id, or the name of one of yours")
+    down.add_argument("--folder", help="where to keep the music; remembered for the next time")
+    down.add_argument("--mp3", action="store_true", help="also make an MP3 of each file")
+    down.add_argument("--login", action="store_true", help="log in to TIDAL again for the downloads, to change account")
+    conv = commands.add_parser("convert", help="convert FLAC files to MP3 (320 kbps)")
+    conv.add_argument("source", nargs="?", help="folder with FLAC files (default: everything downloaded)")
+    conv.add_argument("--output", help="where to put the MP3 files (default: a mp3 folder next to the flac one)")
     return parser
 
 
@@ -93,6 +103,55 @@ def run_sync(args) -> int:
     return 1 if failed else 0
 
 
+def download_all(td, references, folder, *, mp3=False) -> int:
+    """Download each TIDAL playlist and print its report; returns how many had problems."""
+    folder = Path(folder).expanduser()
+    store = open_store()
+    problems = 0
+    try:
+        for reference in references:
+            try:
+                id_ = tidal.playlist_id(reference)
+                playlist = td.playlist(id_) if id_ else find_playlist(td, store, reference, sure=True)
+                if playlist is None:
+                    raise RuntimeError("you have no TIDAL playlist with that name")
+                tracks = asyncio.run(tidal.get_all_playlist_tracks(playlist))
+                result = download.download_playlist(playlist.name, tracks, folder)
+                print(t.log(
+                    f"{result.name}: {result.downloaded} downloaded, {result.existing} already there"
+                    f"{f', {len(result.failed)} failed' if result.failed else ''} ({folder / 'flac'})"
+                ))
+                problems += bool(result.failed)
+                if mp3:
+                    source = download.playlist_folder(folder, playlist.name)
+                    problems += bool(convert.convert_folder(source))
+                if result.stopped:
+                    print(t.error(result.stopped))
+                    break
+            except Exception as error:  # one playlist failing must not stop the others
+                problems += 1
+                print(t.error(f"{reference}: {error}"))
+    finally:
+        store.close()
+    return problems
+
+
+def run_download(args) -> int:
+    if args.folder:
+        config.save_download_folder(str(Path(args.folder).expanduser().absolute()))
+    if args.login:
+        download.forget_login()
+    return 1 if download_all(
+        auth.open_tidal(), args.playlists, config.download_folder(), mp3=args.mp3
+    ) else 0
+
+
+def run_convert(args) -> int:
+    source = Path(args.source or Path(config.download_folder()) / "flac").expanduser().absolute()
+    output = Path(args.output).expanduser().absolute() if args.output else None
+    return 1 if convert.convert_folder(source, output) else 0
+
+
 def main():
     args = _parser().parse_args()
     if args.command is None:
@@ -101,7 +160,8 @@ def main():
         SpotidalApp().run()
         return
     try:
-        sys.exit(run_sync(args))
+        run = {"sync": run_sync, "download": run_download, "convert": run_convert}[args.command]
+        sys.exit(run(args))
     except KeyboardInterrupt:
         print("\n" + t.log("interrupted; run it again to continue"))
         sys.exit(130)

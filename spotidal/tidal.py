@@ -1,4 +1,5 @@
 import asyncio
+import re
 import math
 import time
 import tidalapi
@@ -6,6 +7,18 @@ from typing import List
 from . import progress
 from .text import Text as t
 
+
+
+_PLAYLIST_RE = re.compile(
+    r"^(?:(?:https?://)?(?:www\.|listen\.)?tidal\.com/(?:browse/)?playlist/)?"
+    r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[/?#].*)?$", re.IGNORECASE,
+)
+
+
+def playlist_id(reference: str) -> str | None:
+    """The playlist id in a TIDAL URL or bare id; None if it is not one."""
+    found = _PLAYLIST_RE.match(reference.strip())
+    return found.group(1).lower() if found else None
 
 
 def _remove_indices_from_playlist(playlist: tidalapi.UserPlaylist, indices: List[int]):

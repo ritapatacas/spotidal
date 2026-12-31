@@ -1,22 +1,25 @@
-"""The interactive screen (`spotidal` without arguments). The sync runs in a
+"""The interactive screen (`spotidal` without arguments). The work runs in a
 background thread and is the same as the command line's: what it prints goes to
 the log, its progress to the bar, its questions to dialogs."""
 import threading
 from concurrent.futures import Future
 from contextlib import closing
+from pathlib import Path
 
 from rich.text import Text as RichText
 from textual import events, on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button, Checkbox, Footer, Header, Input, Label, ProgressBar, RichLog, SelectionList, Static,
+    TabbedContent, TabPane,
 )
 from textual.widgets.selection_list import Selection
 
-from . import auth, progress, spotify
-from .cli import open_store, reference_problem, sync_all
+from . import auth, config, convert, progress, spotify, sync, tidal
+from .cli import download_all, open_store, reference_problem, sync_all
 from .text import Text as t
 
 
@@ -89,16 +92,116 @@ class _Bar:
         self.app.call_from_thread(self.app.advance_bar, count)
 
 
+class PlaylistPicker(Vertical):
+    """A list of playlists to choose from; its box filters it or takes a pasted link."""
+
+    class Changed(Message):
+        """The choice changed, or a link was added."""
+
+    def __init__(self, title, *, parse, problem, **kwargs):
+        super().__init__(**kwargs)
+        self.title = title
+        self.parse = parse  # reference -> playlist id or None
+        self.problem = problem  # reference -> what is wrong with it, or None
+        self.names = {}  # playlist id -> name, in the order shown
+        self.totals = {}  # playlist id -> number of tracks, when known
+        self.unnamed = []  # pasted links whose name is still to be looked up
+        self.chosen = set()
+
+    def compose(self) -> ComposeResult:
+        yield Input(placeholder="filter, or paste a link + enter")
+        yield SelectionList()
+
+    def on_mount(self):
+        self.query_one(SelectionList).border_title = self.title
+        self.show_count()
+
+    def references(self):
+        return [id_ for id_ in self.names if id_ in self.chosen]
+
+    def load(self, playlists):
+        """`playlists`: (id, name, number of tracks) tuples. Keeps the pasted links."""
+        links = {id_: name for id_, name in self.names.items() if id_ in self.chosen}
+        self.names = {**links, **{id_: name for id_, name, _ in playlists}}
+        self.totals.update((id_, total) for id_, _, total in playlists)
+        self.show()
+
+    def named(self, id_, name, total):
+        self.names[id_], self.totals[id_] = name, total
+        self.show()
+
+    def label(self, id_):
+        total = self.totals.get(id_)
+        label = RichText(self.names[id_])
+        return label if total is None else label.append(f"  {total}", style="dim")
+
+    def show(self):
+        wanted = self.query_one(Input).value.strip().lower()
+        shown = self.query_one(SelectionList)
+        highlighted = shown.highlighted
+        shown.clear_options()
+        shown.add_options(
+            Selection(self.label(id_), id_, id_ in self.chosen)
+            for id_, name in self.names.items() if wanted in name.lower()
+        )
+        if shown.option_count:
+            # never None, so that space works without moving first
+            shown.highlighted = min(highlighted or 0, shown.option_count - 1)
+
+    def show_count(self):
+        self.query_one(SelectionList).border_subtitle = f"{len(self.chosen)} selected"
+
+    @on(Input.Changed)
+    def filter(self, event):
+        event.stop()
+        self.show()
+
+    @on(Input.Submitted)
+    def add_link(self, event):
+        event.stop()
+        reference = event.value.strip()
+        if not reference:
+            return
+        id_ = self.parse(reference)
+        if not id_:
+            if "/" not in reference and ":" not in reference:
+                self.query_one(SelectionList).focus()  # it was a filter
+            else:
+                self.notify(self.problem(reference), severity="error", markup=False)
+            return
+        if id_ not in self.names:
+            self.unnamed.append(id_)
+        self.names = {id_: self.names.get(id_, f"link: {id_}"), **self.names}
+        self.chosen.add(id_)
+        event.input.value = ""
+        self.show()
+        self.show_count()
+        self.post_message(self.Changed())
+
+    @on(SelectionList.SelectionToggled)
+    def toggle(self, event):
+        event.stop()
+        id_ = event.selection.value
+        if id_ in event.selection_list.selected:
+            self.chosen.add(id_)
+        else:
+            self.chosen.discard(id_)
+        self.show_count()
+        self.post_message(self.Changed())
+
+
 class SpotidalApp(App):
     TITLE = "Spotidal"
-    SUB_TITLE = "Spotify to TIDAL"
+    SUB_TITLE = "Spotify to TIDAL to FLAC and MP3"
     CSS = """
     #main { height: 1fr; }
-    #left { width: 2fr; }
-    #right { width: 3fr; }
+    #left { width: 1fr; min-width: 48; }
+    #right { width: 1fr; }
+    TabPane { padding: 0; }
+    PlaylistPicker { height: 1fr; }
     SelectionList, RichLog { height: 1fr; border: round $primary; }
-    #options { height: 3; }
-    #options Button { margin-right: 1; }
+    .options { height: 3; }
+    .options Button { margin-right: 1; }
     #status { height: 1; padding: 0 1; }
     #step { width: 1fr; }
     #bar { width: 40; }
@@ -112,7 +215,7 @@ class SpotidalApp(App):
     """
     BINDINGS = [
         ("ctrl+p", "preview", "Preview"),
-        ("ctrl+s", "sync", "Sync"),
+        ("ctrl+s", "run", "Sync / Download"),
         ("ctrl+r", "fresh", "Fresh"),
         ("ctrl+q", "quit", "Quit"),
     ]
@@ -120,10 +223,6 @@ class SpotidalApp(App):
 
     def __init__(self):
         super().__init__()
-        self.names = {}  # playlist id -> name, in the order shown
-        self.totals = {}  # playlist id -> number of tracks, when known
-        self.unnamed = []  # pasted links whose name is still to be looked up
-        self.chosen = set()
         self.busy = False
         self.writing = False
         self.sp = self.td = None
@@ -133,22 +232,34 @@ class SpotidalApp(App):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="main"):
-            with Vertical(id="left"):
-                yield Input(placeholder="filter, or paste a link + enter", id="search")
-                yield SelectionList(id="playlists")
+            with TabbedContent(id="left"):
+                with TabPane("Spotify → TIDAL", id="sync-tab"):
+                    yield PlaylistPicker(
+                        "Spotify playlists", id="spotify",
+                        parse=spotify.playlist_id, problem=reference_problem,
+                    )
+                    yield Checkbox("search again for tracks not found before", id="retry")
+                    with Horizontal(classes="options"):
+                        yield Button("Preview", id="preview", disabled=True)
+                        yield Button("Sync", id="sync", variant="primary", disabled=True)
+                with TabPane("TIDAL → FLAC", id="download-tab"):
+                    yield PlaylistPicker(
+                        "TIDAL playlists", id="tidal",
+                        parse=tidal.playlist_id, problem=lambda link: f"not a TIDAL playlist: {link}",
+                    )
+                    yield Input(config.download_folder(), placeholder="folder for the music", id="folder")
+                    yield Checkbox("also make an MP3 of each file", id="mp3")
+                    with Horizontal(classes="options"):
+                        yield Button("Download", id="download", variant="primary", disabled=True)
+                        yield Button("FLAC → MP3", id="convert", disabled=True)
             with Vertical(id="right"):
                 yield RichLog(id="log", wrap=True)
-        with Horizontal(id="options"):
-            yield Button("Preview", id="preview", disabled=True)
-            yield Button("Sync", id="sync", variant="primary", disabled=True)
-            yield Checkbox("search again for tracks not found before", id="retry")
         with Horizontal(id="status"):
             yield Label("", id="step")
             yield ProgressBar(id="bar", show_eta=False)
         yield Footer()
 
     def on_mount(self):
-        self.query_one("#playlists").border_title = "Spotify playlists"
         self.query_one("#log").border_title = "Log"
         self.query_one("#bar").display = False
         self.begin_capture_print(self)
@@ -227,130 +338,133 @@ class SpotidalApp(App):
 
     # --- choosing playlists ---
 
-    def label(self, id_):
-        total = self.totals.get(id_)
-        label = RichText(self.names[id_])
-        return label if total is None else label.append(f"  {total}", style="dim")
-
-    def show_playlists(self):
-        wanted = self.query_one("#search", Input).value.strip().lower()
-        shown = self.query_one("#playlists", SelectionList)
-        highlighted = shown.highlighted
-        shown.clear_options()
-        shown.add_options(
-            Selection(self.label(id_), id_, id_ in self.chosen)
-            for id_, name in self.names.items() if wanted in name.lower()
-        )
-        if shown.option_count:
-            # never None, so that space works without moving first
-            shown.highlighted = min(highlighted or 0, shown.option_count - 1)
-
     def refresh_buttons(self):
-        ready = not self.busy and bool(self.chosen) and bool(self.sp and self.td)
-        self.query_one("#preview", Button).disabled = not ready
-        self.query_one("#sync", Button).disabled = not ready
-        self.query_one("#playlists").border_subtitle = f"{len(self.chosen)} selected"
+        ready = not self.busy and bool(self.sp and self.td)
+        to_sync, to_download = (
+            bool(self.query_one(id_, PlaylistPicker).chosen) for id_ in ("#spotify", "#tidal")
+        )
+        self.query_one("#preview", Button).disabled = not (ready and to_sync)
+        self.query_one("#sync", Button).disabled = not (ready and to_sync)
+        self.query_one("#download", Button).disabled = not (ready and to_download)
+        self.query_one("#convert", Button).disabled = self.busy
 
-    @on(Input.Changed, "#search")
-    def filter_playlists(self):
-        self.show_playlists()
-
-    @on(Input.Submitted, "#search")
-    def add_link(self, event):
-        reference = event.value.strip()
-        if not reference:
-            return
-        if "/" not in reference and ":" not in reference and not spotify.playlist_id(reference):
-            self.query_one("#playlists").focus()  # it was a filter
-            return
-        problem = reference_problem(reference)
-        if problem:
-            self.notify(problem, severity="error", markup=False)
-            return
-        id_ = spotify.playlist_id(reference)
-        if id_ not in self.names:
-            self.unnamed.append(id_)
-        self.names = {id_: self.names.get(id_, f"link: {id_}"), **self.names}
-        self.chosen.add(id_)
-        event.input.value = ""
-        self.show_playlists()
+    @on(PlaylistPicker.Changed)
+    def choice_changed(self):
         self.refresh_buttons()
         self.look_up_links()
 
     def look_up_links(self):
         """Name and size of the pasted links, only while nothing else is running
         (`finish` calls it again)."""
-        if self.busy or not self.sp or not self.unnamed:
+        if self.busy or not (self.sp and self.td):
             return
-        ids, self.unnamed = self.unnamed, []
+
+        def look_up_tidal(id_):
+            playlist = self.td.playlist(id_)
+            return playlist.name, playlist.num_tracks
+
+        pending = []
+        for selector, look_up in (
+            ("#spotify", lambda id_: spotify.look_up(self.sp, id_)), ("#tidal", look_up_tidal),
+        ):
+            picker = self.query_one(selector, PlaylistPicker)
+            pending += [(picker, look_up, id_) for id_ in picker.unnamed]
+            picker.unnamed = []
+        if not pending:
+            return
 
         def run():
-            for id_ in ids:
+            for picker, look_up, id_ in pending:
                 try:
-                    found = spotify.look_up(self.sp, id_)
+                    found = look_up(id_)
                 except Exception:
-                    continue  # it keeps the id as its name; syncing it reports the error
+                    continue  # it keeps the id as its name; using it reports the error
                 if self.is_running:
-                    self.call_from_thread(self._named, id_, *found)
+                    self.call_from_thread(picker.named, id_, *found)
 
         threading.Thread(target=run, daemon=True).start()
-
-    def _named(self, id_, name, total):
-        self.names[id_], self.totals[id_] = name, total
-        self.show_playlists()
-
-    @on(SelectionList.SelectionToggled)
-    def toggle(self, event):
-        id_ = event.selection.value
-        if id_ in event.selection_list.selected:
-            self.chosen.add(id_)
-        else:
-            self.chosen.discard(id_)
-        self.refresh_buttons()
 
     # --- actions ---
 
     def action_fresh(self):
-        self.start("asking Spotify for the playlists again", lambda: self._connect(fresh=True))
+        self.start("asking for the playlists again", lambda: self._connect(fresh=True))
+
+    def _show(self, selector, playlists):
+        self.call_from_thread(self.query_one(selector, PlaylistPicker).load, playlists)
 
     def _connect(self, fresh=False):
         with closing(open_store()) as store:
-            saved = None if fresh else spotify.cached_my_playlists(store)
-        if saved is not None:  # shown at once, before the logins
-            self.call_from_thread(self._loaded, saved)
-        self.sp = self.sp or auth.open_spotify(lambda: self.ask(SpotifyCredentials()))
-        self.td = self.td or auth.open_tidal()
-        if saved is not None:
-            print(t.log(f"connected; {len(saved)} saved playlist(s), ctrl+r for fresh ones"))
-            return
-        with closing(open_store()) as store:
+            mine = None if fresh else spotify.cached_my_playlists(store)
+            if mine is not None:  # shown at once, before the logins
+                self._show("#spotify", [(id_, *rest) for id_, rest in mine.items()])
+            self.sp = self.sp or auth.open_spotify(lambda: self.ask(SpotifyCredentials()))
+            self.td = self.td or auth.open_tidal()
             if fresh:
                 store.clear_cache()
-            playlists = spotify.load_my_playlists(self.sp, store)
-        print(t.log(f"connected; {len(playlists)} Spotify playlist(s)"))
-        self.call_from_thread(self._loaded, playlists)
+            theirs = sync.cached_playlists(self.td, store)
+            saved = mine is not None and theirs is not None
+            if mine is None:
+                mine = spotify.load_my_playlists(self.sp, store)
+                self._show("#spotify", [(id_, *rest) for id_, rest in mine.items()])
+            if theirs is None:
+                theirs = sync.list_playlists(self.td, store)
+            self._show("#tidal", theirs)
+        print(t.log(
+            f"connected; {len(mine)} Spotify and {len(theirs)} TIDAL playlist(s)"
+            f"{', saved from before (ctrl+r for fresh ones)' if saved else ''}"
+        ))
 
-    def _loaded(self, playlists):
-        links = {id_: name for id_, name in self.names.items() if id_ in self.chosen}
-        self.names = {**links, **{id_: name for id_, (name, _) in playlists.items()}}
-        self.totals.update((id_, total) for id_, (_, total) in playlists.items())
-        self.show_playlists()
+    def action_preview(self):
+        if self.query_one("#left", TabbedContent).active == "sync-tab":
+            self._sync(dry_run=True)
+
+    def action_run(self):
+        if self.query_one("#left", TabbedContent).active == "sync-tab":
+            self._sync(dry_run=False)
+        else:
+            self._download()
 
     @on(Button.Pressed, "#preview")
-    def action_preview(self):
+    def preview_pressed(self):
         self._sync(dry_run=True)
 
     @on(Button.Pressed, "#sync")
-    def action_sync(self):
+    def sync_pressed(self):
         self._sync(dry_run=False)
 
-    def _sync(self, dry_run):
+    @on(Button.Pressed, "#download")
+    def download_pressed(self):
+        self._download()
+
+    @on(Button.Pressed, "#convert")
+    def convert_pressed(self):
+        folder = self._folder()
+        if folder:
+            self.start("converting", lambda: convert.convert_folder(folder / "flac"))
+
+    def _chosen(self, selector):
+        """The chosen playlists, or None (and a message) if it cannot start."""
         if len(self.screen_stack) > 1:
-            return
-        if not self.chosen or not (self.sp and self.td):
+            return None
+        references = self.query_one(selector, PlaylistPicker).references()
+        if not references or not (self.sp and self.td):
             self.notify("connect and choose a playlist first", severity="warning")
+            return None
+        return references
+
+    def _folder(self):
+        folder = self.query_one("#folder", Input).value.strip()
+        if not folder:
+            self.notify("choose a folder for the music", severity="warning")
+            return None
+        folder = Path(folder).expanduser().absolute()
+        config.save_download_folder(str(folder))
+        return folder
+
+    def _sync(self, dry_run):
+        references = self._chosen("#spotify")
+        if not references:
             return
-        references = [id_ for id_ in self.names if id_ in self.chosen]
         retry = self.query_one("#retry", Checkbox).value
 
         def job():
@@ -358,9 +472,25 @@ class SpotidalApp(App):
                 self.sp, self.td, references, dry_run=dry_run, retry=retry,
                 confirm_removal=lambda removed: self.ask(ConfirmRemoval(removed)),
             )
+            if not dry_run:
+                with closing(open_store()) as store:
+                    self._show("#tidal", sync.cached_playlists(self.td, store) or [])
             print(t.log("done" if not failed else f"done, {failed} playlist(s) failed"))
 
         self.start("previewing" if dry_run else "syncing", job)
+
+    def _download(self):
+        references = self._chosen("#tidal")
+        folder = references and self._folder()
+        if not folder:
+            return
+        mp3 = self.query_one("#mp3", Checkbox).value
+
+        def job():
+            problems = download_all(self.td, references, folder, mp3=mp3)
+            print(t.log("done" if not problems else "done, with problems (see above)"))
+
+        self.start("downloading", job)
 
     async def action_quit(self):
         if self.writing:

@@ -35,3 +35,20 @@ def save_credentials(section: str, values: dict):
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         yaml.safe_dump(stored, file)
     os.replace(temporary, CREDENTIALS)
+
+
+SETTINGS = CONFIG_DIR / "settings.yml"
+DEFAULT_FOLDER = "~/Music/Spotidal"
+
+
+def download_folder() -> str:
+    try:
+        saved = yaml.safe_load(SETTINGS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        saved = None
+    return (saved or {}).get("folder") or DEFAULT_FOLDER
+
+
+def save_download_folder(folder: str):
+    ensure_config_dir()
+    SETTINGS.write_text(yaml.safe_dump({"folder": folder}, allow_unicode=True), encoding="utf-8")

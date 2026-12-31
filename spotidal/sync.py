@@ -36,17 +36,36 @@ def _wanted_ids(tracks, matches):
 
 
 def _cache_key(session):
-    return f"tidal:playlists:{session.user.id}"
+    return f"tidal:playlists:with-totals:{session.user.id}"
 
 
-def _list_playlists(session, store):
-    listed = [[p.id, p.name] for p in asyncio.run(get_all_playlists(session.user))]
+def cached_playlists(session, store):
+    """[[id, name, number of tracks]] of the user's TIDAL playlists as last listed, or None."""
+    return store.cached(_cache_key(session))
+
+
+def list_playlists(session, store):
+    """The same, asking TIDAL."""
+    listed = [
+        [p.id, p.name, getattr(p, "num_tracks", None)]
+        for p in asyncio.run(get_all_playlists(session.user))
+    ]
     store.cache(_cache_key(session), listed)
     return listed
 
 
+def _remember(session, store, playlist, total):
+    listed = cached_playlists(session, store) or []
+    entry = [playlist.id, playlist.name, total]
+    if any(id_ == playlist.id for id_, *_ in listed):
+        listed = [entry if id_ == playlist.id else [id_, *rest] for id_, *rest in listed]
+    else:
+        listed.append(entry)
+    store.cache(_cache_key(session), listed)
+
+
 def _open_named(session, listed, name):
-    ids = [id_ for id_, listed_name in listed if listed_name == name]
+    ids = [id_ for id_, listed_name, _ in listed if listed_name == name]
     if len(ids) > 1:
         raise RuntimeError(
             f"there are {len(ids)} TIDAL playlists called '{name}'; "
@@ -65,14 +84,14 @@ def find_playlist(session, store, name, *, sure=False):
     """The user's TIDAL playlist called `name`, or None. The list of playlists comes
     from the cache; `sure` lists them again before answering None, because the
     caller is about to create one."""
-    listed = store.cached(_cache_key(session))
+    listed = cached_playlists(session, store)
     if listed is None:
-        return _open_named(session, _list_playlists(session, store), name)
+        return _open_named(session, list_playlists(session, store), name)
     playlist = _open_named(session, listed, name)
     # listed but gone or renamed: the cache is wrong, whatever the caller needs
-    outdated = playlist is None and any(listed_name == name for _, listed_name in listed)
+    outdated = playlist is None and any(listed_name == name for _, listed_name, _ in listed)
     if playlist is None and (sure or outdated):
-        playlist = _open_named(session, _list_playlists(session, store), name)
+        playlist = _open_named(session, list_playlists(session, store), name)
     return playlist
 
 
@@ -136,10 +155,7 @@ def sync_playlist(
 
     if playlist is None:
         playlist = session.user.create_playlist(name, description or "")
-        store.cache(
-            _cache_key(session),
-            [*(store.cached(_cache_key(session)) or []), [playlist.id, playlist.name]],
-        )
+        _remember(session, store, playlist, 0)
     # Keep the part that is already right and rewrite only from the first
     # difference, so an interrupted run never leaves the playlist empty.
     keep = common_prefix_length(current_ids, wanted)
@@ -147,5 +163,6 @@ def sync_playlist(
         trim_td_playlist(playlist, keep)
     if wanted[keep:]:
         add_multiple_tracks_to_playlist(playlist, wanted[keep:])
+    _remember(session, store, playlist, len(wanted))
     result.written = True
     return result
