@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import spotipy
 
-from spotidal.model.helpers.sync import request_utils
+from spotidal import request_utils
 
 
 def spotify_error(status):

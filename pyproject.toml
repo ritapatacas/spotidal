@@ -1,34 +1,21 @@
 [tool.poetry]
 name = "spotidal"
-version = "0.2.0"
-description = "sync and download spotify and tidal playlists"
+version = "1.0.0a1"
+description = "copy playlists to TIDAL"
 authors = ["ritapatacas"]
 license = "MIT License"
 readme = "README.md"
 
 [tool.poetry.dependencies]
 python = "^3.11"
-certifi = ">=2024.8.30,<2025.0.0"
-charset-normalizer = "^3.4.0"
-idna = ">=3.0,<4.0"
-inquirerpy = "^0.3.4"
-mutagen = "^1.47.0"
-watchdog = "^6.0.0"
-playwright = "^1.62.0"
-prompt-toolkit = "^3.0.48"
-pyrekordbox = "^0.4.1"
-python-dateutil = "^2.9.0"
 pyyaml = "^6.0.2"
 requests = "^2.32.3"
 spotipy = "~2.21.0"
-sqlalchemy = "^2.0.36"
 tidalapi = ">=0.7.6,<0.8.0"
 tqdm = "^4.66.5"
-typing-extensions = "^4.12.2"
-urllib3 = ">=1.25.4,<2.1"
 
 [tool.poetry.scripts]
-spotidal = "spotidal.controller.controller:main"
+spotidal = "spotidal.cli:main"
 
 [build-system]
 requires = ["poetry-core"]
